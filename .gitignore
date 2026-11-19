@@ -1,0 +1,6 @@
+/backend/build/
+/.tmp/
+/.scratch/
+.env
+.env.*
+!.env.example
