@@ -1,4 +1,4 @@
-/* 提供虚拟地址解析与拆分接口，供两级页表查询使用 */
+/* 虚拟地址解析与拆分接口，供两级页表查询使用 */
 #ifndef VMSIM_ADDRESS_H
 #define VMSIM_ADDRESS_H
 
