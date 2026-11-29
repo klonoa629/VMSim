@@ -4,10 +4,7 @@
 
 #include <stdint.h>
 
-/* 
- * 页表结构
- * 页表由本模块创建和释放，目录与二级页表的布局由实现文件管理
- */
+/* 页表结构 */
 typedef struct PageTable PageTable;
 
 /* 页表状态枚举 */
