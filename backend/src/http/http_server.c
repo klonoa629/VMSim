@@ -5,13 +5,18 @@
 #include <civetweb.h>
 #include <cjson/cJSON.h>
 
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define HTTP_LISTEN_ADDRESS "127.0.0.1:8080"
 
-enum { MAX_REQUEST_BODY = 1024 };
+enum {
+    MAX_REQUEST_BODY = 1024,
+    TLB_TIME_NS = 10,
+    MEMORY_TIME_NS = 100
+};
 
 /* 统一发送 JSON 响应，方法错误时可附带 Allow 响应头 */
 static int send_json(struct mg_connection *connection, int status,
@@ -22,6 +27,7 @@ static int send_json(struct mg_connection *connection, int status,
 
     if (mg_response_header_start(connection, status) < 0
         || mg_response_header_add(connection, "Content-Type", "application/json", -1) < 0
+        || mg_response_header_add(connection, "Cache-Control", "no-store", -1) < 0
         || mg_response_header_add(connection, "Content-Length", content_length, -1) < 0) {
         return status;
     }
@@ -34,6 +40,19 @@ static int send_json(struct mg_connection *connection, int status,
         (void)mg_write(connection, body, body_size);
     }
 
+    return status;
+}
+
+/* 响应对象由此处统一释放，序列化失败时仍返回 JSON 错误 */
+static int send_json_object(struct mg_connection *connection, cJSON *object, bool encoded) {
+    char *body = encoded ? cJSON_PrintUnformatted(object) : NULL;
+    cJSON_Delete(object);
+    if (body == NULL) {
+        return send_json(connection, 500, "{\"status\":\"internal_error\"}", NULL);
+    }
+
+    int status = send_json(connection, 200, body, NULL);
+    cJSON_free(body);
     return status;
 }
 
@@ -136,15 +155,7 @@ static int send_translation(struct mg_connection *connection,
             && cJSON_AddNumberToObject(response, "physical_address", result->translation.physical_address) != NULL;
     }
 
-    char *body = encoded ? cJSON_PrintUnformatted(response) : NULL;
-    cJSON_Delete(response);
-    if (body == NULL) {
-        return send_json(connection, 500, "{\"status\":\"internal_error\"}", NULL);
-    }
-
-    int http_status = send_json(connection, 200, body, NULL);
-    cJSON_free(body);
-    return http_status;
+    return send_json_object(connection, response, encoded);
 }
 
 /*
@@ -216,6 +227,100 @@ static int map_handler(struct mg_connection *connection, void *callback_data) {
     return send_json(connection, 500, "{\"status\":\"internal_error\"}", NULL);
 }
 
+/* 通过模拟器删除映射，使同一虚拟页的 TLB 条目同步失效 */
+static int unmap_handler(struct mg_connection *connection, void *callback_data) {
+    cJSON *payload;
+    int status = read_post_object(connection, 1, &payload);
+    if (status != 0) {
+        return status;
+    }
+
+    const char *address = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(payload, "address"));
+    if (address == NULL) {
+        cJSON_Delete(payload);
+        return send_json(connection, 400, "{\"status\":\"invalid_request\"}", NULL);
+    }
+
+    uint32_t virtual_address;
+    bool address_valid = address_parse(address, &virtual_address);
+    cJSON_Delete(payload);
+    if (!address_valid) {
+        return send_json(connection, 400, "{\"status\":\"invalid_address\"}", NULL);
+    }
+
+    Simulator *simulator = callback_data;
+    switch (simulator_unmap(simulator, virtual_address)) {
+        case PAGE_TABLE_SUCCESS:
+            return send_json(connection, 200, "{\"status\":\"unmapped\"}", NULL);
+        case PAGE_TABLE_DIRECTORY_MISSING:
+            return send_json(connection, 404, "{\"status\":\"directory_missing\"}", NULL);
+        case PAGE_TABLE_ENTRY_MISSING:
+            return send_json(connection, 404, "{\"status\":\"entry_missing\"}", NULL);
+        default:
+            return send_json(connection, 500, "{\"status\":\"internal_error\"}", NULL);
+    }
+}
+
+/* 重置会清空模拟状态，验证请求正文后再执行 */
+static int reset_handler(struct mg_connection *connection, void *callback_data) {
+    cJSON *payload;
+    int status = read_post_object(connection, 0, &payload);
+    if (status != 0) {
+        return status;
+    }
+
+    cJSON_Delete(payload);
+    Simulator *simulator = callback_data;
+    simulator_reset(simulator);
+    return send_json(connection, 200, "{\"status\":\"reset\"}", NULL);
+}
+
+/* 十进制字符串能保留 JavaScript 数字无法精确表示的 64 位计数 */
+static bool add_count(cJSON *response, const char *name, uint64_t count) {
+    char text[sizeof "18446744073709551615"];
+    (void)snprintf(text, sizeof text, "%" PRIu64, count);
+    return cJSON_AddStringToObject(response, name, text) != NULL;
+}
+
+/* 用 null 表示样本不足，区别于观测到的数值零 */
+static bool add_measurement(cJSON *response, const char *name, bool available, double value) {
+    return (available ? cJSON_AddNumberToObject(response, name, value)
+                      : cJSON_AddNullToObject(response, name)) != NULL;
+}
+
+/* 读取当前统计与模型耗时，避免通过访问接口读取状态时改变计数 */
+static int stats_handler(struct mg_connection *connection, void *callback_data) {
+    const struct mg_request_info *request = mg_get_request_info(connection);
+    if (strcmp(request->request_method, "GET") != 0) {
+        return send_json(connection, 405, "{\"status\":\"method_not_allowed\"}", "GET");
+    }
+
+    const Simulator *simulator = callback_data;
+    SimulatorStats stats = simulator_get_stats(simulator);
+    bool has_lookups = stats.tlb_lookup_count != 0;
+    double hit_rate = has_lookups ? (double)stats.tlb_hit_count / (double)stats.tlb_lookup_count
+                                  : 0.0;
+    double eat = 0.0;
+    bool has_eat = simulator_estimate_eat(simulator, TLB_TIME_NS, MEMORY_TIME_NS, &eat);
+
+    cJSON *response = cJSON_CreateObject();
+    bool encoded = response != NULL
+        && cJSON_AddStringToObject(response, "status", "ok") != NULL
+        && add_count(response, "request_count", stats.request_count)
+        && add_count(response, "invalid_address_count", stats.invalid_address_count)
+        && add_count(response, "tlb_lookup_count", stats.tlb_lookup_count)
+        && add_count(response, "tlb_hit_count", stats.tlb_hit_count)
+        && add_count(response, "tlb_miss_count", stats.tlb_miss_count)
+        && add_count(response, "successful_access_count", stats.successful_access_count)
+        && add_count(response, "unmapped_access_count", stats.unmapped_access_count)
+        && add_measurement(response, "tlb_hit_rate", has_lookups, hit_rate)
+        && add_measurement(response, "eat_ns", has_eat, eat)
+        && cJSON_AddNumberToObject(response, "tlb_time_ns", TLB_TIME_NS) != NULL
+        && cJSON_AddNumberToObject(response, "memory_time_ns", MEMORY_TIME_NS) != NULL;
+
+    return send_json_object(connection, response, encoded);
+}
+
 int main(void) {
     Simulator *simulator = simulator_create(4, TLB_POLICY_LRU, 1u);
     if (simulator == NULL) {
@@ -242,6 +347,9 @@ int main(void) {
     mg_set_request_handler(server, "/api/health$", health_handler, NULL);
     mg_set_request_handler(server, "/api/translate$", translate_handler, simulator);
     mg_set_request_handler(server, "/api/map$", map_handler, simulator);
+    mg_set_request_handler(server, "/api/unmap$", unmap_handler, simulator);
+    mg_set_request_handler(server, "/api/reset$", reset_handler, simulator);
+    mg_set_request_handler(server, "/api/stats$", stats_handler, simulator);
     puts("VMSim HTTP server listening on http://" HTTP_LISTEN_ADDRESS);
     puts("Press Enter to stop.");
 

@@ -6,6 +6,16 @@ const traceFields = [
   'page_offset',
 ] as const
 
+const countFields = [
+  'request_count',
+  'invalid_address_count',
+  'tlb_lookup_count',
+  'tlb_hit_count',
+  'tlb_miss_count',
+  'successful_access_count',
+  'unmapped_access_count',
+] as const
+
 type AddressTrace = Record<(typeof traceFields)[number], number>
 
 export type TranslationResult = AddressTrace & (
@@ -21,21 +31,27 @@ export type TranslationResult = AddressTrace & (
   }
 )
 
+export type SimulatorStats = Record<(typeof countFields)[number], string> & {
+  status: 'ok'
+  tlb_hit_rate: number | null
+  eat_ns: number | null
+  tlb_time_ns: number
+  memory_time_ns: number
+}
+
 type ApiReply = Record<string, unknown> & { status: string }
 
 const apiErrors: Record<string, string> = {
   invalid_address: '请输入合法的 32 位十进制或十六进制地址。',
   invalid_frame: '物理页框号应在 0 到 0xFFFFF 之间。',
   invalid_request: '请求格式有误，请检查输入。',
+  directory_missing: '该地址所在的一级目录还没有映射。',
+  entry_missing: '该虚拟页还没有映射。',
 }
 
-/* 统一处理两个接口的 JSON 正文和 HTTP 错误 */
-async function postJson(path: string, fields: Record<string, string>): Promise<ApiReply> {
-  const response = await fetch(path, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(fields),
-  }).catch(() => {
+/* 读取和提交共用响应检查，确保页面收到一致的错误提示 */
+async function requestJson(path: string, options?: RequestInit): Promise<ApiReply> {
+  const response = await fetch(path, options).catch(() => {
     throw new Error('连接失败，请确认 Vite 和 C 后端都已启动。')
   })
 
@@ -53,6 +69,14 @@ async function postJson(path: string, fields: Record<string, string>): Promise<A
   }
 
   return data as ApiReply
+}
+
+function postJson(path: string, fields: Record<string, string>): Promise<ApiReply> {
+  return requestJson(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(fields),
+  })
 }
 
 /* 通过状态判断哪些字段必须存在，避免界面读取缺失的物理地址 */
@@ -73,6 +97,24 @@ function isTranslation(data: ApiReply): data is ApiReply & TranslationResult {
   }
 }
 
+function isNonNegativeNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+}
+
+/* 保留十进制计数字符串，并区分样本不足与有效的零值 */
+function isSimulatorStats(data: ApiReply): data is ApiReply & SimulatorStats {
+  const { tlb_hit_rate, eat_ns, tlb_time_ns, memory_time_ns } = data
+  return data.status === 'ok'
+    && countFields.every((field) => {
+      const count = data[field]
+      return typeof count === 'string' && /^(0|[1-9]\d*)$/.test(count)
+    })
+    && (tlb_hit_rate === null || (isNonNegativeNumber(tlb_hit_rate) && tlb_hit_rate <= 1))
+    && (eat_ns === null || isNonNegativeNumber(eat_ns))
+    && isNonNegativeNumber(tlb_time_ns)
+    && isNonNegativeNumber(memory_time_ns)
+}
+
 export async function mapPage(address: string, frameNumber: string): Promise<void> {
   const reply = await postJson('/api/map', {
     address,
@@ -87,6 +129,29 @@ export async function translateAddress(address: string): Promise<TranslationResu
   const reply = await postJson('/api/translate', { address })
   if (!isTranslation(reply)) {
     throw new Error('后端返回的地址字段不完整。')
+  }
+
+  return reply
+}
+
+export async function unmapPage(address: string): Promise<void> {
+  const reply = await postJson('/api/unmap', { address })
+  if (reply.status !== 'unmapped') {
+    throw new Error('未收到删除映射成功的响应。')
+  }
+}
+
+export async function resetSimulator(): Promise<void> {
+  const reply = await postJson('/api/reset', {})
+  if (reply.status !== 'reset') {
+    throw new Error('未收到重置成功的响应。')
+  }
+}
+
+export async function getStats(): Promise<SimulatorStats> {
+  const reply = await requestJson('/api/stats')
+  if (!isSimulatorStats(reply)) {
+    throw new Error('后端返回的统计数据格式有误。')
   }
 
   return reply
