@@ -10,10 +10,16 @@ TLB_SRC = src/engine/tlb.c
 TLB_HEADER = include/tlb.h
 SIMULATOR_SRC = src/engine/simulator.c
 SIMULATOR_HEADER = include/simulator.h
+SIMULATOR_SOURCES = $(SIMULATOR_SRC) $(PAGE_TABLE_SRC) $(TLB_SRC) $(ADDRESS_SRC)
+SIMULATOR_HEADERS = $(SIMULATOR_HEADER) $(PAGE_TABLE_HEADER) $(TLB_HEADER) $(ADDRESS_HEADER)
+HTTP_SRC = src/http/http_server.c
+HTTP_LDLIBS = -lcivetweb -lcjson
 
-.PHONY: all test
+.PHONY: all http test
 
 all: build/vmsim-address
+
+http: build/vmsim-http
 
 test: build/test_address build/test_page_table build/test_tlb build/test_simulator
 	./build/test_address
@@ -34,11 +40,11 @@ build/test_page_table: tests/test_page_table.c $(PAGE_TABLE_SRC) $(ADDRESS_SRC) 
 build/test_tlb: tests/test_tlb.c $(TLB_SRC) $(TLB_HEADER) Makefile | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(TLB_SRC) -o $@
 
-build/test_simulator: tests/test_simulator.c $(SIMULATOR_SRC) $(PAGE_TABLE_SRC) $(TLB_SRC) \
-                      $(ADDRESS_SRC) $(SIMULATOR_HEADER) $(PAGE_TABLE_HEADER) \
-                      $(TLB_HEADER) $(ADDRESS_HEADER) Makefile | build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(SIMULATOR_SRC) $(PAGE_TABLE_SRC) $(TLB_SRC) \
-	      $(ADDRESS_SRC) -o $@
+build/test_simulator: tests/test_simulator.c $(SIMULATOR_SOURCES) $(SIMULATOR_HEADERS) Makefile | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(SIMULATOR_SOURCES) -o $@
+
+build/vmsim-http: $(HTTP_SRC) $(SIMULATOR_SOURCES) $(SIMULATOR_HEADERS) Makefile | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(SIMULATOR_SOURCES) -o $@ $(HTTP_LDLIBS)
 
 build:
 	mkdir -p $@
