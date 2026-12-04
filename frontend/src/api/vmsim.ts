@@ -18,7 +18,9 @@ const countFields = [
 
 type AddressTrace = Record<(typeof traceFields)[number], number>
 
-export type TranslationResult = AddressTrace & (
+export type TlbEntry = { virtual_page_number: number; frame_number: number }
+
+export type TranslationResult = AddressTrace & { eviction?: TlbEntry } & (
   | {
     status: 'tlb_hit' | 'page_table_hit'
     frame_number: number
@@ -30,6 +32,19 @@ export type TranslationResult = AddressTrace & (
     physical_address?: never
   }
 )
+
+export type BatchAccessResult = TranslationResult | { status: 'invalid_address' }
+
+export type MappingLookup = { virtual_page_number: number } & (
+  | { status: 'mapped'; frame_number: number }
+  | { status: 'directory_missing' | 'entry_missing'; frame_number?: never }
+)
+
+export type TlbState = {
+  policy: 'lru' | 'random'
+  capacity: number
+  entries: TlbEntry[]
+}
 
 export type SimulatorStats = Record<(typeof countFields)[number], string> & {
   status: 'ok'
@@ -45,8 +60,15 @@ const apiErrors: Record<string, string> = {
   invalid_address: '请输入合法的 32 位十进制或十六进制地址。',
   invalid_frame: '物理页框号应在 0 到 0xFFFFF 之间。',
   invalid_request: '请求格式有误，请检查输入。',
+  invalid_batch: '请提交 1 到 64 个地址，每项都应是字符串。',
+  body_too_large: '请求正文超过 1024 字节，请缩短地址序列。',
   directory_missing: '该地址所在的一级目录还没有映射。',
   entry_missing: '该虚拟页还没有映射。',
+}
+
+function isApiReply(value: unknown): value is ApiReply {
+  return typeof value === 'object' && value !== null
+    && 'status' in value && typeof value.status === 'string'
 }
 
 /* 读取和提交共用响应检查，确保页面收到一致的错误提示 */
@@ -57,8 +79,7 @@ async function requestJson(path: string, options?: RequestInit): Promise<ApiRepl
 
   // Vite 代理出错时可能返回纯文本，解析失败后仍可提示 HTTP 状态。
   const data: unknown = await response.json().catch(() => null)
-  if (typeof data !== 'object' || data === null
-    || !('status' in data) || typeof data.status !== 'string') {
+  if (!isApiReply(data)) {
     throw new Error(
       response.ok ? '后端返回了无法读取的结果。' : '请求失败（HTTP ' + response.status + '）。',
     )
@@ -68,10 +89,10 @@ async function requestJson(path: string, options?: RequestInit): Promise<ApiRepl
     throw new Error(apiErrors[data.status] ?? '请求失败（HTTP ' + response.status + '）。')
   }
 
-  return data as ApiReply
+  return data
 }
 
-function postJson(path: string, fields: Record<string, string>): Promise<ApiReply> {
+function postJson(path: string, fields: Record<string, string | readonly string[]>): Promise<ApiReply> {
   return requestJson(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -79,22 +100,37 @@ function postJson(path: string, fields: Record<string, string>): Promise<ApiRepl
   })
 }
 
+function isUint32(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 0xFFFFFFFF
+}
+
+function isTlbEntry(value: unknown): value is TlbEntry {
+  return typeof value === 'object' && value !== null
+    && 'virtual_page_number' in value && isUint32(value.virtual_page_number)
+    && 'frame_number' in value && isUint32(value.frame_number)
+}
+
 /* 通过状态判断哪些字段必须存在，避免界面读取缺失的物理地址 */
 function isTranslation(data: ApiReply): data is ApiReply & TranslationResult {
-  if (!traceFields.every((field) => typeof data[field] === 'number')) {
+  if (!traceFields.every((field) => isUint32(data[field]))
+    || (data.eviction !== undefined && !isTlbEntry(data.eviction))) {
     return false
   }
 
   switch (data.status) {
     case 'tlb_hit':
     case 'page_table_hit':
-      return typeof data.frame_number === 'number' && typeof data.physical_address === 'number'
+      return isUint32(data.frame_number) && isUint32(data.physical_address)
     case 'directory_missing':
     case 'entry_missing':
       return data.frame_number === undefined && data.physical_address === undefined
     default:
       return false
   }
+}
+
+function isBatchResult(value: unknown): value is BatchAccessResult {
+  return isApiReply(value) && (value.status === 'invalid_address' || isTranslation(value))
 }
 
 function isNonNegativeNumber(value: unknown): value is number {
@@ -155,4 +191,42 @@ export async function getStats(): Promise<SimulatorStats> {
   }
 
   return reply
+}
+
+export async function runBatch(addresses: readonly string[]): Promise<BatchAccessResult[]> {
+  const reply = await postJson('/api/batch', { addresses })
+  if (reply.status !== 'ok' || !Array.isArray(reply.results)
+    || reply.results.length !== addresses.length || !reply.results.every(isBatchResult)) {
+    throw new Error('后端返回的批量结果格式有误。')
+  }
+
+  return reply.results
+}
+
+export async function getPageMapping(address: string): Promise<MappingLookup> {
+  const query = new URLSearchParams({ address })
+  const data = await requestJson('/api/mapping?' + query.toString())
+  if (isUint32(data.virtual_page_number)) {
+    const virtual_page_number = data.virtual_page_number
+    if (data.status === 'mapped' && isUint32(data.frame_number)) {
+      return { status: data.status, virtual_page_number, frame_number: data.frame_number }
+    }
+    if (data.status === 'directory_missing' || data.status === 'entry_missing') {
+      return { status: data.status, virtual_page_number }
+    }
+  }
+
+  throw new Error('后端返回的映射数据格式有误。')
+}
+
+export async function getTlbState(): Promise<TlbState> {
+  const data = await requestJson('/api/tlb')
+  const { capacity, policy, entries } = data
+  if (data.status !== 'ok' || !isUint32(capacity) || capacity === 0
+    || (policy !== 'lru' && policy !== 'random')
+    || !Array.isArray(entries) || entries.length > capacity || !entries.every(isTlbEntry)) {
+    throw new Error('后端返回的 TLB 数据格式有误。')
+  }
+
+  return { capacity, policy, entries }
 }

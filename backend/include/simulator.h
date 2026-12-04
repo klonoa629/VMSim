@@ -66,6 +66,14 @@ PageTableStatus simulator_map(Simulator *simulator, uint32_t virtual_address,
 /* 删除页表映射，成功后使该页的 TLB 条目失效 */
 PageTableStatus simulator_unmap(Simulator *simulator, uint32_t virtual_address);
 
+/* 直接读取页表中的映射，不触发一次模拟访问 */
+PageTableStatus simulator_lookup_mapping(const Simulator *simulator, uint32_t virtual_address,
+                                         PageTableTranslation *translation);
+
+/* 复制当前缓存，供界面查看槽位和替换顺序 */
+TlbSnapshot simulator_tlb_snapshot(const Simulator *simulator, TlbEntry *entries,
+                                   size_t capacity);
+
 /*
  * 解析地址文本并执行一次访问
  * 返回访问轨迹，同时更新 TLB 和统计

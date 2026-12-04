@@ -6,15 +6,8 @@
 
 /* TLB 常量 */
 enum {
-    TLB_MAX_CAPACITY = 256,                // 模拟器允许配置的最大缓存条数
     TLB_MAX_PAGE_NUMBER = UINT32_MAX >> 12 // 32 位地址去掉页内偏移后剩余 20 位
 };
-
-/* TLB 条目 */
-typedef struct {
-    uint32_t virtual_page_number; // 查找缓存时用于匹配目标虚拟页
-    uint32_t frame_number;        // 命中后用于计算物理地址
-} TlbEntry;
 
 /* TLB 缓存 */
 struct Tlb {
@@ -219,4 +212,22 @@ bool tlb_invalidate(Tlb *tlb, uint32_t virtual_page_number) {
 
     remove_entry(tlb, index);
     return true;
+}
+
+TlbSnapshot tlb_snapshot(const Tlb *tlb, TlbEntry *entries, size_t capacity) {
+    if (tlb == NULL) {
+        return (TlbSnapshot){0};
+    }
+
+    /* 调用者可以用较短的数组读取快照，避免越过输出缓冲区。 */
+    size_t count = tlb->entry_count < capacity ? tlb->entry_count : capacity;
+    if (entries != NULL && count > 0) {
+        memcpy(entries, tlb->entries, count * sizeof *entries);
+    }
+
+    return (TlbSnapshot){
+        .capacity = tlb->capacity,
+        .entry_count = tlb->entry_count,
+        .policy = tlb->policy,
+    };
 }

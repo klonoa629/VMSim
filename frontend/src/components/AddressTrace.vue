@@ -1,21 +1,10 @@
 <script setup lang="ts">
-import type { TranslationResult } from '../api/vmsim'
+import type { BatchAccessResult } from '../api/vmsim'
+import { accessLabels, hex } from '../utils/address-format'
 
 defineProps<{
-  result: TranslationResult | null
+  result: BatchAccessResult | null
 }>()
-
-const accessLabels: Record<TranslationResult['status'], string> = {
-  page_table_hit: 'TLB 未命中，页表查询成功',
-  tlb_hit: 'TLB 命中',
-  directory_missing: '一级目录缺失',
-  entry_missing: '二级页表项缺失',
-}
-
-/* 地址字段统一显示为固定宽度的十六进制，便于和手算结果对照 */
-function hex(value: number, width: number): string {
-  return '0x' + value.toString(16).toUpperCase().padStart(width, '0')
-}
 </script>
 
 <template>
@@ -24,6 +13,10 @@ function hex(value: number, width: number): string {
 
     <p v-if="result === null" class="empty">
       执行一次转换后，这里会显示地址拆分和查询结果。
+    </p>
+
+    <p v-else-if="result.status === 'invalid_address'" class="status missing">
+      {{ accessLabels[result.status] }}
     </p>
 
     <template v-else>
@@ -57,6 +50,10 @@ function hex(value: number, width: number): string {
         <div v-if="result.frame_number !== undefined">
           <dt>物理页框号</dt>
           <dd>{{ hex(result.frame_number, 5) }}</dd>
+        </div>
+        <div v-if="result.eviction" class="eviction">
+          <dt>TLB 淘汰 · 虚拟页号 → 物理页框号</dt>
+          <dd>{{ hex(result.eviction.virtual_page_number, 5) }} → {{ hex(result.eviction.frame_number, 5) }}</dd>
         </div>
         <div v-if="result.physical_address !== undefined" class="physical">
           <dt>物理地址</dt>
@@ -142,6 +139,17 @@ dd {
 
 .physical dt {
   color: #c3e3ce;
+}
+
+.eviction {
+  grid-column: 1 / -1;
+  grid-row: 3;
+  border-top: 1px solid var(--vm-line);
+}
+
+#app .trace .eviction dd {
+  color: var(--vm-amber);
+  font-size: clamp(16px, 2vw, 22px);
 }
 
 .physical dd {

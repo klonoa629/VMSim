@@ -15,6 +15,19 @@ typedef enum {
     TLB_POLICY_RANDOM,  // 随机替换
 } TlbPolicy;
 
+enum { TLB_MAX_CAPACITY = 256 };
+
+typedef struct {
+    uint32_t virtual_page_number;
+    uint32_t frame_number;
+} TlbEntry;
+
+typedef struct {
+    size_t capacity;
+    size_t entry_count;
+    TlbPolicy policy;
+} TlbSnapshot;
+
 /* TLB 淘汰信息结构 */
 typedef struct {
     bool occurred;                // 记录本次 TLB 表是否有被移除的映射
@@ -56,5 +69,8 @@ bool tlb_insert(Tlb *tlb, uint32_t virtual_page_number, uint32_t frame_number,
  * 如果成功移除，则返回 true；如果未找到该虚拟页号，则返回 false
  */
 bool tlb_invalidate(Tlb *tlb, uint32_t virtual_page_number);
+
+/* 复制当前条目及配置，快照顺序反映 LRU 的淘汰优先级 */
+TlbSnapshot tlb_snapshot(const Tlb *tlb, TlbEntry *entries, size_t capacity);
 
 #endif //VMSIM_TLB_H

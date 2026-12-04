@@ -14,6 +14,8 @@
 
 enum {
     MAX_REQUEST_BODY = 1024,
+    MAX_BATCH_ADDRESSES = 64,
+    PAGE_OFFSET_BITS = 12,
     TLB_TIME_NS = 10,
     MEMORY_TIME_NS = 100
 };
@@ -44,16 +46,17 @@ static int send_json(struct mg_connection *connection, int status,
 }
 
 /* 响应对象由此处统一释放，序列化失败时仍返回 JSON 错误 */
-static int send_json_object(struct mg_connection *connection, cJSON *object, bool encoded) {
+static int send_json_object(struct mg_connection *connection, int status,
+                            cJSON *object, bool encoded) {
     char *body = encoded ? cJSON_PrintUnformatted(object) : NULL;
     cJSON_Delete(object);
     if (body == NULL) {
         return send_json(connection, 500, "{\"status\":\"internal_error\"}", NULL);
     }
 
-    int status = send_json(connection, 200, body, NULL);
+    int result = send_json(connection, status, body, NULL);
     cJSON_free(body);
-    return status;
+    return result;
 }
 
 /* 固定响应便于单独检查监听和路由 */
@@ -114,10 +117,10 @@ static int read_post_object(struct mg_connection *connection, int field_count,
     return 0;
 }
 
-/* 用稳定的状态文本表示访问结果，网页无需依赖 C 枚举值 */
-static int send_translation(struct mg_connection *connection,
-                            const SimulatorAccessResult *result) {
+/* 单次访问与批量访问共用结果格式，便于页面复用轨迹组件 */
+static cJSON *encode_translation(const SimulatorAccessResult *result) {
     const char *status;
+    bool has_address = true;
     bool translated = false;
 
     switch (result->status) {
@@ -136,26 +139,46 @@ static int send_translation(struct mg_connection *connection,
             status = "entry_missing";
             break;
         case SIMULATOR_ACCESS_INVALID_ADDRESS:
-            return send_json(connection, 400, "{\"status\":\"invalid_address\"}", NULL);
+            status = "invalid_address";
+            has_address = false;
+            break;
         default:
-            return send_json(connection, 500, "{\"status\":\"internal_error\"}", NULL);
+            status = "internal_error";
+            has_address = false;
+            break;
     }
 
     cJSON *response = cJSON_CreateObject();
     bool encoded = response != NULL
-        && cJSON_AddStringToObject(response, "status", status) != NULL
-        && cJSON_AddNumberToObject(response, "virtual_address", result->virtual_address) != NULL
-        && cJSON_AddNumberToObject(response, "virtual_page_number", result->virtual_page_number) != NULL
-        && cJSON_AddNumberToObject(response, "directory_index", result->address_parts.directory_index) != NULL
-        && cJSON_AddNumberToObject(response, "table_index", result->address_parts.table_index) != NULL
-        && cJSON_AddNumberToObject(response, "page_offset", result->address_parts.page_offset) != NULL;
+        && cJSON_AddStringToObject(response, "status", status) != NULL;
+
+    if (encoded && has_address) {
+        encoded = cJSON_AddNumberToObject(response, "virtual_address", result->virtual_address) != NULL
+            && cJSON_AddNumberToObject(response, "virtual_page_number", result->virtual_page_number) != NULL
+            && cJSON_AddNumberToObject(response, "directory_index", result->address_parts.directory_index) != NULL
+            && cJSON_AddNumberToObject(response, "table_index", result->address_parts.table_index) != NULL
+            && cJSON_AddNumberToObject(response, "page_offset", result->address_parts.page_offset) != NULL;
+    }
 
     if (encoded && translated) {
         encoded = cJSON_AddNumberToObject(response, "frame_number", result->translation.frame_number) != NULL
             && cJSON_AddNumberToObject(response, "physical_address", result->translation.physical_address) != NULL;
     }
 
-    return send_json_object(connection, response, encoded);
+    if (encoded && result->eviction.occurred) {
+        cJSON *eviction = cJSON_AddObjectToObject(response, "eviction");
+        encoded = eviction != NULL
+            && cJSON_AddNumberToObject(eviction, "virtual_page_number",
+                                       result->eviction.virtual_page_number) != NULL
+            && cJSON_AddNumberToObject(eviction, "frame_number", result->eviction.frame_number) != NULL;
+    }
+
+    if (!encoded) {
+        cJSON_Delete(response);
+        return NULL;
+    }
+
+    return response;
 }
 
 /*
@@ -180,7 +203,65 @@ static int translate_handler(struct mg_connection *connection, void *callback_da
     SimulatorAccessResult result = simulator_access(simulator, address);
     cJSON_Delete(payload);
 
-    return send_translation(connection, &result);
+    int http_status = 200;
+    if (result.status == SIMULATOR_ACCESS_INVALID_ADDRESS) {
+        http_status = 400;
+    } else if (result.status == SIMULATOR_ACCESS_INVALID_ARGUMENT) {
+        http_status = 500;
+    }
+
+    cJSON *response = encode_translation(&result);
+    return send_json_object(connection, http_status, response, response != NULL);
+}
+
+/* 先校验整批结构，再按原顺序执行并保存每次访问的轨迹 */
+static int batch_handler(struct mg_connection *connection, void *callback_data) {
+    cJSON *payload;
+    int status = read_post_object(connection, 1, &payload);
+    if (status != 0) {
+        return status;
+    }
+
+    const cJSON *addresses = cJSON_GetObjectItemCaseSensitive(payload, "addresses");
+    int count = cJSON_GetArraySize(addresses);
+    if (!cJSON_IsArray(addresses) || count == 0 || count > MAX_BATCH_ADDRESSES) {
+        cJSON_Delete(payload);
+        return send_json(connection, 400, "{\"status\":\"invalid_batch\"}", NULL);
+    }
+
+    const cJSON *item;
+    cJSON_ArrayForEach(item, addresses) {
+        if (!cJSON_IsString(item)) {
+            cJSON_Delete(payload);
+            return send_json(connection, 400, "{\"status\":\"invalid_batch\"}", NULL);
+        }
+    }
+
+    cJSON *response = cJSON_CreateObject();
+    cJSON *entries = cJSON_AddArrayToObject(response, "results");
+    if (entries == NULL || cJSON_AddStringToObject(response, "status", "ok") == NULL) {
+        cJSON_Delete(payload);
+        return send_json_object(connection, 500, response, false);
+    }
+
+    Simulator *simulator = callback_data;
+    SimulatorAccessResult results[MAX_BATCH_ADDRESSES];
+    size_t length = 0;
+    cJSON_ArrayForEach(item, addresses) {
+        results[length++] = simulator_access(simulator, cJSON_GetStringValue(item));
+    }
+    cJSON_Delete(payload);
+
+    /* 只在执行结束后编码轨迹，查看结果时无需再次访问模拟器 */
+    for (size_t i = 0; i < length; ++i) {
+        cJSON *entry = encode_translation(&results[i]);
+        if (entry == NULL || !cJSON_AddItemToArray(entries, entry)) {
+            cJSON_Delete(entry);
+            return send_json_object(connection, 500, response, false);
+        }
+    }
+
+    return send_json_object(connection, 200, response, true);
 }
 
 /*
@@ -225,6 +306,58 @@ static int map_handler(struct mg_connection *connection, void *callback_data) {
     }
 
     return send_json(connection, 500, "{\"status\":\"internal_error\"}", NULL);
+}
+
+/* 映射查询直接读取页表，避免浏览条目时预热 TLB。 */
+static int mapping_handler(struct mg_connection *connection, void *callback_data) {
+    const struct mg_request_info *request = mg_get_request_info(connection);
+    if (strcmp(request->request_method, "GET") != 0) {
+        return send_json(connection, 405, "{\"status\":\"method_not_allowed\"}", "GET");
+    }
+
+    const char *query = request->query_string;
+    if (query == NULL) {
+        return send_json(connection, 400, "{\"status\":\"invalid_request\"}", NULL);
+    }
+
+    char address[MAX_REQUEST_BODY + 1];
+    int length = mg_get_var(query, strlen(query), "address", address, sizeof address);
+    if (length < 0 || memchr(address, '\0', (size_t)length) != NULL) {
+        return send_json(connection, 400, "{\"status\":\"invalid_request\"}", NULL);
+    }
+
+    uint32_t virtual_address;
+    if (!address_parse(address, &virtual_address)) {
+        return send_json(connection, 400, "{\"status\":\"invalid_address\"}", NULL);
+    }
+
+    const Simulator *simulator = callback_data;
+    PageTableTranslation translation;
+    PageTableStatus found = simulator_lookup_mapping(simulator, virtual_address, &translation);
+    const char *status;
+    switch (found) {
+        case PAGE_TABLE_SUCCESS:
+            status = "mapped";
+            break;
+        case PAGE_TABLE_DIRECTORY_MISSING:
+            status = "directory_missing";
+            break;
+        case PAGE_TABLE_ENTRY_MISSING:
+            status = "entry_missing";
+            break;
+        default:
+            return send_json(connection, 500, "{\"status\":\"internal_error\"}", NULL);
+    }
+
+    cJSON *response = cJSON_CreateObject();
+    bool encoded = response != NULL
+        && cJSON_AddStringToObject(response, "status", status) != NULL
+        && cJSON_AddNumberToObject(response, "virtual_page_number", virtual_address >> PAGE_OFFSET_BITS) != NULL;
+    if (encoded && found == PAGE_TABLE_SUCCESS) {
+        encoded = cJSON_AddNumberToObject(response, "frame_number", translation.frame_number) != NULL;
+    }
+
+    return send_json_object(connection, 200, response, encoded);
 }
 
 /* 通过模拟器删除映射，使同一虚拟页的 TLB 条目同步失效 */
@@ -318,7 +451,44 @@ static int stats_handler(struct mg_connection *connection, void *callback_data) 
         && cJSON_AddNumberToObject(response, "tlb_time_ns", TLB_TIME_NS) != NULL
         && cJSON_AddNumberToObject(response, "memory_time_ns", MEMORY_TIME_NS) != NULL;
 
-    return send_json_object(connection, response, encoded);
+    return send_json_object(connection, 200, response, encoded);
+}
+
+/* 读取缓存副本，让页面能显示顺序而不触发一次命中。 */
+static int tlb_handler(struct mg_connection *connection, void *callback_data) {
+    const struct mg_request_info *request = mg_get_request_info(connection);
+    if (strcmp(request->request_method, "GET") != 0) {
+        return send_json(connection, 405, "{\"status\":\"method_not_allowed\"}", "GET");
+    }
+
+    const Simulator *simulator = callback_data;
+    TlbEntry entries[TLB_MAX_CAPACITY];
+    TlbSnapshot snapshot = simulator_tlb_snapshot(simulator, entries, TLB_MAX_CAPACITY);
+    const char *policy = snapshot.policy == TLB_POLICY_LRU ? "lru" : "random";
+
+    cJSON *response = cJSON_CreateObject();
+    bool encoded = response != NULL
+        && cJSON_AddStringToObject(response, "status", "ok") != NULL
+        && cJSON_AddStringToObject(response, "policy", policy) != NULL
+        && cJSON_AddNumberToObject(response, "capacity", (double)snapshot.capacity) != NULL;
+    cJSON *items = encoded ? cJSON_AddArrayToObject(response, "entries") : NULL;
+    if (items == NULL) {
+        return send_json_object(connection, 500, response, false);
+    }
+
+    for (size_t i = 0; i < snapshot.entry_count; ++i) {
+        cJSON *entry = cJSON_CreateObject();
+        bool added = entry != NULL
+            && cJSON_AddNumberToObject(entry, "virtual_page_number", entries[i].virtual_page_number) != NULL
+            && cJSON_AddNumberToObject(entry, "frame_number", entries[i].frame_number) != NULL
+            && cJSON_AddItemToArray(items, entry);
+        if (!added) {
+            cJSON_Delete(entry);
+            return send_json_object(connection, 500, response, false);
+        }
+    }
+
+    return send_json_object(connection, 200, response, true);
 }
 
 int main(void) {
@@ -346,10 +516,13 @@ int main(void) {
 
     mg_set_request_handler(server, "/api/health$", health_handler, NULL);
     mg_set_request_handler(server, "/api/translate$", translate_handler, simulator);
+    mg_set_request_handler(server, "/api/batch$", batch_handler, simulator);
     mg_set_request_handler(server, "/api/map$", map_handler, simulator);
+    mg_set_request_handler(server, "/api/mapping$", mapping_handler, simulator);
     mg_set_request_handler(server, "/api/unmap$", unmap_handler, simulator);
     mg_set_request_handler(server, "/api/reset$", reset_handler, simulator);
     mg_set_request_handler(server, "/api/stats$", stats_handler, simulator);
+    mg_set_request_handler(server, "/api/tlb$", tlb_handler, simulator);
     puts("VMSim HTTP server listening on http://" HTTP_LISTEN_ADDRESS);
     puts("Press Enter to stop.");
 

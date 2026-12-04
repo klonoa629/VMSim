@@ -140,11 +140,41 @@ static void test_reset(void) {
     simulator_destroy(simulator);
 }
 
+/* 浏览映射和缓存之后，下一次替换仍应遵循原来的 LRU 顺序。 */
+static void test_read_only_inspection(void) {
+    Simulator *simulator = simulator_create(2, TLB_POLICY_LRU, 0u);
+    assert(simulator != NULL);
+
+    assert(simulator_map(simulator, 0x1000u, 0xAu) == PAGE_TABLE_SUCCESS);
+    assert(simulator_map(simulator, 0x2000u, 0xBu) == PAGE_TABLE_SUCCESS);
+    assert(simulator_map(simulator, 0x3000u, 0xCu) == PAGE_TABLE_SUCCESS);
+    assert(simulator_access(simulator, "0x1000").status == SIMULATOR_ACCESS_PAGE_TABLE_HIT);
+    assert(simulator_access(simulator, "0x2000").status == SIMULATOR_ACCESS_PAGE_TABLE_HIT);
+
+    PageTableTranslation mapping;
+    assert(simulator_lookup_mapping(simulator, 0x1003u, &mapping) == PAGE_TABLE_SUCCESS);
+    assert(mapping.frame_number == 0xAu);
+
+    TlbEntry entry;
+    TlbSnapshot snapshot = simulator_tlb_snapshot(simulator, &entry, 1);
+    assert(snapshot.policy == TLB_POLICY_LRU);
+    assert(snapshot.capacity == 2u && snapshot.entry_count == 2u);
+    assert(entry.virtual_page_number == 1u && entry.frame_number == 0xAu);
+    assert(simulator_get_stats(simulator).request_count == 2u);
+
+    SimulatorAccessResult result = simulator_access(simulator, "0x3000");
+    assert(result.eviction.occurred);
+    assert(result.eviction.virtual_page_number == 1u);
+
+    simulator_destroy(simulator);
+}
+
 int main(void) {
     test_access_and_eviction();
     test_mapping_invalidation();
     test_stats_and_eat();
     test_reset();
+    test_read_only_inspection();
 
     puts("All simulator tests passed.");
     return 0;

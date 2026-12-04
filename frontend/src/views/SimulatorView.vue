@@ -1,15 +1,19 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { getStats, mapPage, resetSimulator, translateAddress, unmapPage } from '../api/vmsim'
-import type { SimulatorStats, TranslationResult } from '../api/vmsim'
+import { getPageMapping, getStats, getTlbState, mapPage, resetSimulator, translateAddress, unmapPage } from '../api/vmsim'
+import type { SimulatorStats, TlbState, TranslationResult } from '../api/vmsim'
 import AddressTrace from '../components/AddressTrace.vue'
+import BatchAccessPanel from '../components/BatchAccessPanel.vue'
 import SimulatorStatsPanel from '../components/SimulatorStatsPanel.vue'
+import TlbStatePanel from '../components/TlbStatePanel.vue'
+import { useAccessSequence } from '../composables/useAccessSequence'
+import { hex } from '../utils/address-format'
 
 const mappingAddress = ref('0x12345000')
 const frameNumber = ref('0x2A')
 const accessAddress = ref('0x12345678')
 
-type Operation = 'map' | 'unmap' | 'translate' | 'reset' | 'stats'
+type Operation = 'map' | 'unmap' | 'query' | 'translate' | 'reset' | 'inspect' | 'batch' | 'step'
 
 const pending = ref<Operation | null>(null)
 const mappingMessage = ref('')
@@ -18,8 +22,13 @@ const accessError = ref('')
 const resetMessage = ref('')
 const resetError = ref('')
 const statsError = ref('')
+const tlbError = ref('')
+const batchError = ref('')
 const result = ref<TranslationResult | null>(null)
 const stats = ref<SimulatorStats | null>(null)
+const tlbState = ref<TlbState | null>(null)
+const sequence = useAccessSequence()
+const { input: sequenceInput, history, selectedIndex, progress } = sequence
 
 /* 一个操作结束并更新界面后，再接受下一次提交 */
 async function runOperation(operation: Operation, action: () => Promise<void>) {
@@ -43,7 +52,24 @@ async function refreshStats() {
   }
 }
 
+async function refreshTlb() {
+  tlbError.value = ''
+  try {
+    tlbState.value = await getTlbState()
+  } catch (error) {
+    tlbState.value = null
+    tlbError.value = error instanceof Error ? error.message : '读取 TLB 失败。'
+  }
+}
+
+/* 统计和缓存快照都是只读请求，可以并行刷新。 */
+async function refreshInspection() {
+  await Promise.all([refreshStats(), refreshTlb()])
+}
+
 function updateMapping(operation: 'map' | 'unmap') {
+  if (progress.value !== null) return
+
   return runOperation(operation, async () => {
     mappingMessage.value = ''
     mappingError.value = ''
@@ -60,6 +86,7 @@ function updateMapping(operation: 'map' | 'unmap') {
       /* 映射变化后清除旧轨迹，以便下次访问显示当前结果 */
       result.value = null
       accessError.value = ''
+      await refreshTlb()
       if (stats.value === null) await refreshStats()
     } catch (error) {
       mappingError.value = error instanceof Error ? error.message : '映射操作失败。'
@@ -67,7 +94,30 @@ function updateMapping(operation: 'map' | 'unmap') {
   })
 }
 
+function queryMapping() {
+  return runOperation('query', async () => {
+    mappingMessage.value = ''
+    mappingError.value = ''
+
+    try {
+      const mapping = await getPageMapping(mappingAddress.value)
+      if (mapping.status === 'mapped') {
+        mappingMessage.value = '虚拟页 ' + hex(mapping.virtual_page_number, 5)
+          + ' → 页框 ' + hex(mapping.frame_number, 5)
+      } else {
+        mappingError.value = mapping.status === 'directory_missing'
+          ? '该地址所在的一级目录还没有映射。'
+          : '该虚拟页还没有映射。'
+      }
+    } catch (error) {
+      mappingError.value = error instanceof Error ? error.message : '查询映射失败。'
+    }
+  })
+}
+
 function runTranslation() {
+  if (progress.value !== null) return
+
   return runOperation('translate', async () => {
     accessError.value = ''
     result.value = null
@@ -78,7 +128,21 @@ function runTranslation() {
       accessError.value = error instanceof Error ? error.message : '地址转换失败。'
     } finally {
       /* 输入错误也可能被后端计数，因此失败时同样读取统计 */
-      await refreshStats()
+      await refreshInspection()
+    }
+  })
+}
+
+function runSequence(operation: 'batch' | 'step') {
+  return runOperation(operation, async () => {
+    batchError.value = ''
+    try {
+      if (operation === 'batch') await sequence.executeBatch()
+      else await sequence.executeNext()
+    } catch (error) {
+      batchError.value = error instanceof Error ? error.message : '执行地址序列失败。'
+    } finally {
+      await refreshInspection()
     }
   })
 }
@@ -94,15 +158,17 @@ function resetSession() {
       mappingError.value = ''
       accessError.value = ''
       result.value = null
+      batchError.value = ''
+      sequence.clear()
       resetMessage.value = '模拟器已重置'
-      await refreshStats()
+      await refreshInspection()
     } catch (error) {
       resetError.value = error instanceof Error ? error.message : '重置模拟器失败。'
     }
   })
 }
 
-onMounted(() => runOperation('stats', refreshStats))
+onMounted(() => runOperation('inspect', refreshInspection))
 </script>
 
 <template>
@@ -124,16 +190,24 @@ onMounted(() => runOperation('stats', refreshStats))
           <input id="frame-number" v-model="frameNumber" spellcheck="false" required>
 
           <div class="mapping-actions">
-            <button type="submit" :disabled="pending !== null">
+            <button type="submit" :disabled="pending !== null || progress !== null">
               {{ pending === 'map' ? '正在保存…' : '保存映射' }}
             </button>
             <button
               type="button"
               class="delete-mapping"
-              :disabled="pending !== null"
+              :disabled="pending !== null || progress !== null"
               @click="updateMapping('unmap')"
             >
               {{ pending === 'unmap' ? '正在删除…' : '删除映射' }}
+            </button>
+            <button
+              type="button"
+              class="query-mapping"
+              :disabled="pending !== null"
+              @click="queryMapping"
+            >
+              {{ pending === 'query' ? '正在查询…' : '查询映射' }}
             </button>
           </div>
           <p v-if="mappingError" class="error" role="alert">{{ mappingError }}</p>
@@ -146,7 +220,7 @@ onMounted(() => runOperation('stats', refreshStats))
           <label for="access-address">虚拟地址</label>
           <input id="access-address" v-model="accessAddress" spellcheck="false" required>
 
-          <button type="submit" :disabled="pending !== null">
+          <button type="submit" :disabled="pending !== null || progress !== null">
             {{ pending === 'translate' ? '正在转换…' : '执行转换' }}
           </button>
           <p v-if="accessError" class="error" role="alert">{{ accessError }}</p>
@@ -164,9 +238,27 @@ onMounted(() => runOperation('stats', refreshStats))
       <AddressTrace :result="result" />
     </div>
 
-    <div class="stats-region">
-      <p v-if="statsError" class="stats-error" role="alert">{{ statsError }}</p>
-      <SimulatorStatsPanel :stats="stats" />
+    <BatchAccessPanel
+      v-model="sequenceInput"
+      :history="history"
+      :selected-index="selectedIndex"
+      :progress="progress"
+      :busy="pending === 'batch' || pending === 'step' ? pending : null"
+      :disabled="pending !== null"
+      :error="batchError"
+      @execute="runSequence('batch')"
+      @step="runSequence('step')"
+      @toggle-pause="sequence.togglePause"
+      @stop="sequence.stop"
+      @select="sequence.select"
+    />
+
+    <div class="inspection">
+      <TlbStatePanel :state="tlbState" :error="tlbError" />
+      <div class="stats-region">
+        <p v-if="statsError" class="stats-error" role="alert">{{ statsError }}</p>
+        <SimulatorStatsPanel :stats="stats" />
+      </div>
     </div>
   </main>
 </template>
@@ -296,6 +388,10 @@ input:focus-visible, button:focus-visible {
   gap: 8px;
 }
 
+.query-mapping {
+  grid-column: 1 / -1;
+}
+
 #app .task .delete-mapping {
   border-color: #574538;
   color: var(--vm-amber);
@@ -334,8 +430,19 @@ input:focus-visible, button:focus-visible {
   margin-bottom: 8px;
 }
 
+.inspection {
+  display: grid;
+  grid-template-columns: minmax(240px, 1fr) minmax(0, 2fr);
+  align-items: start;
+  gap: 16px;
+}
+
+.stats-region {
+  min-width: 0;
+}
+
 @media (max-width: 760px) {
-  .workbench {
+  .workbench, .inspection {
     grid-template-columns: 1fr;
   }
 }

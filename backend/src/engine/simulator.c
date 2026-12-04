@@ -94,6 +94,24 @@ PageTableStatus simulator_unmap(Simulator *simulator, uint32_t virtual_address) 
     return status;
 }
 
+PageTableStatus simulator_lookup_mapping(const Simulator *simulator, uint32_t virtual_address,
+                                         PageTableTranslation *translation) {
+    if (simulator == NULL) {
+        return PAGE_TABLE_INVALID_ARGUMENT;
+    }
+
+    return page_table_translate(simulator->page_table, virtual_address, translation);
+}
+
+TlbSnapshot simulator_tlb_snapshot(const Simulator *simulator, TlbEntry *entries,
+                                   size_t capacity) {
+    if (simulator == NULL) {
+        return (TlbSnapshot){0};
+    }
+
+    return tlb_snapshot(simulator->tlb, entries, capacity);
+}
+
 /*
  * simulator_access 执行一次地址转换
  * 按请求进入的阶段更新计数，便于区分输入错误、缓存未命中和未映射
