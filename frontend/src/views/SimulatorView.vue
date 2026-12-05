@@ -203,8 +203,7 @@ onMounted(() => runOperation('inspect', refreshInspection))
 <template>
   <main class="workspace" lang="zh-CN">
     <header class="intro">
-      <p class="wordmark">VMSim</p>
-      <h1>虚拟地址转换</h1>
+      <h1>多级页表的虚拟存储系统</h1>
     </header>
 
     <div class="workbench">
@@ -321,11 +320,6 @@ onMounted(() => runOperation('inspect', refreshInspection))
 .intro {
   border-top: 3px solid var(--ink);
   padding: 16px 0 24px;
-}
-
-.wordmark {
-  color: var(--action);
-  font: 700 15px/1.2 Consolas, 'Liberation Mono', monospace;
 }
 
 .intro h1 {
