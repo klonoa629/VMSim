@@ -40,7 +40,9 @@ function submitConfig() {
         {{ state.policy === 'lru' ? 'LRU' : '随机替换 · 种子 ' + state.seed }}
         · {{ state.entries.length }} / {{ state.capacity }} 条
       </p>
-      <p v-if="state.entries.length === 0" class="tlb-details">当前缓存为空。</p>
+      <p v-if="state.entries.length === 0" class="tlb-details">
+        当前缓存为空。访问已映射的地址后会填充 TLB。
+      </p>
       <div v-else class="tlb-entries" tabindex="0" aria-label="TLB 条目列表">
         <table>
           <caption>{{ state.policy === 'lru' ? '从最久未用到最近使用' : '按当前槽位顺序' }}</caption>

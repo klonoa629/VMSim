@@ -3,18 +3,15 @@ import { onMounted, ref } from 'vue'
 import { configureTlb, getPageMapping, getStats, getTlbState, mapPage, resetSimulator, translateAddress, unmapPage } from '../api/vmsim'
 import type { SimulatorStats, TlbConfig, TlbState, TranslationResult } from '../api/vmsim'
 import AddressTrace from '../components/AddressTrace.vue'
-import BatchAccessPanel from '../components/BatchAccessPanel.vue'
 import SimulatorStatsPanel from '../components/SimulatorStatsPanel.vue'
-import TlbExperimentPanel from '../components/TlbExperimentPanel.vue'
 import TlbStatePanel from '../components/TlbStatePanel.vue'
-import { useAccessSequence } from '../composables/useAccessSequence'
 import { hex } from '../utils/address-format'
 
 const mappingAddress = ref('0x12345000')
 const frameNumber = ref('0x2A')
 const accessAddress = ref('0x12345678')
 
-type Operation = 'map' | 'unmap' | 'query' | 'translate' | 'reset' | 'inspect' | 'batch' | 'step' | 'configure'
+type Operation = 'map' | 'unmap' | 'query' | 'translate' | 'reset' | 'inspect' | 'configure'
 
 const pending = ref<Operation | null>(null)
 const mappingMessage = ref('')
@@ -26,12 +23,9 @@ const statsError = ref('')
 const tlbError = ref('')
 const configMessage = ref('')
 const configError = ref('')
-const batchError = ref('')
 const result = ref<TranslationResult | null>(null)
 const stats = ref<SimulatorStats | null>(null)
 const tlbState = ref<TlbState | null>(null)
-const sequence = useAccessSequence()
-const { input: sequenceInput, history, selectedIndex, progress } = sequence
 
 /* 一个操作结束并更新界面后，再接受下一次提交 */
 async function runOperation(operation: Operation, action: () => Promise<void>) {
@@ -71,15 +65,19 @@ async function refreshInspection() {
 }
 
 function updateMapping(operation: 'map' | 'unmap') {
-  if (progress.value !== null) return
-
   return runOperation(operation, async () => {
     mappingMessage.value = ''
     mappingError.value = ''
 
     try {
       if (operation === 'map') {
-        await mapPage(mappingAddress.value, frameNumber.value)
+        const savedAddress = mappingAddress.value
+        const previousAccessAddress = accessAddress.value
+        await mapPage(savedAddress, frameNumber.value)
+        /* 保存后可直接访问该页，避免沿用与新映射无关的示例地址。 */
+        if (accessAddress.value === previousAccessAddress) {
+          accessAddress.value = savedAddress
+        }
         mappingMessage.value = '映射已保存'
       } else {
         await unmapPage(mappingAddress.value)
@@ -87,8 +85,7 @@ function updateMapping(operation: 'map' | 'unmap') {
       }
 
       /* 映射变化后清除旧轨迹，以便下次访问显示当前结果 */
-      result.value = null
-      accessError.value = ''
+      clearAccessResult()
       await refreshTlb()
       if (stats.value === null) await refreshStats()
     } catch (error) {
@@ -119,11 +116,8 @@ function queryMapping() {
 }
 
 function runTranslation() {
-  if (progress.value !== null) return
-
   return runOperation('translate', async () => {
-    accessError.value = ''
-    result.value = null
+    clearAccessResult()
 
     try {
       result.value = await translateAddress(accessAddress.value)
@@ -136,37 +130,19 @@ function runTranslation() {
   })
 }
 
-function runSequence(operation: 'batch' | 'step') {
-  return runOperation(operation, async () => {
-    batchError.value = ''
-    try {
-      if (operation === 'batch') await sequence.executeBatch()
-      else await sequence.executeNext()
-    } catch (error) {
-      batchError.value = error instanceof Error ? error.message : '执行地址序列失败。'
-    } finally {
-      await refreshInspection()
-    }
-  })
-}
-
-function clearAccessHistory() {
+function clearAccessResult() {
   result.value = null
   accessError.value = ''
-  batchError.value = ''
-  sequence.clear()
 }
 
 function applyTlbConfig(config: TlbConfig) {
-  if (progress.value !== null) return
-
   return runOperation('configure', async () => {
     configMessage.value = ''
     configError.value = ''
 
     try {
       await configureTlb(config)
-      clearAccessHistory()
+      clearAccessResult()
       resetMessage.value = ''
       resetError.value = ''
       configMessage.value = '已应用配置，页表映射已保留。'
@@ -188,8 +164,8 @@ function resetSession() {
       mappingError.value = ''
       configMessage.value = ''
       configError.value = ''
-      clearAccessHistory()
-      resetMessage.value = '模拟器已重置'
+      clearAccessResult()
+      resetMessage.value = '已重置，页表映射、TLB 和访问统计已清空。'
       await refreshInspection()
     } catch (error) {
       resetError.value = error instanceof Error ? error.message : '重置模拟器失败。'
@@ -218,13 +194,13 @@ onMounted(() => runOperation('inspect', refreshInspection))
           <input id="frame-number" v-model="frameNumber" spellcheck="false" required>
 
           <div class="mapping-actions">
-            <button type="submit" :disabled="pending !== null || progress !== null">
+            <button type="submit" :disabled="pending !== null">
               {{ pending === 'map' ? '正在保存…' : '保存映射' }}
             </button>
             <button
               type="button"
               class="delete-mapping"
-              :disabled="pending !== null || progress !== null"
+              :disabled="pending !== null"
               @click="updateMapping('unmap')"
             >
               {{ pending === 'unmap' ? '正在删除…' : '删除映射' }}
@@ -248,10 +224,15 @@ onMounted(() => runOperation('inspect', refreshInspection))
           <label for="access-address">虚拟地址</label>
           <input id="access-address" v-model="accessAddress" spellcheck="false" required>
 
-          <button type="submit" :disabled="pending !== null || progress !== null">
+          <button type="submit" :disabled="pending !== null">
             {{ pending === 'translate' ? '正在转换…' : '执行转换' }}
           </button>
           <p v-if="accessError" class="error" role="alert">{{ accessError }}</p>
+          <p v-else-if="result && result.frame_number === undefined" class="error" role="status">
+            该页尚未映射，请先保存虚拟页地址
+            {{ hex(result.virtual_address - result.page_offset, 8) }}
+            对应的映射，再执行转换。
+          </p>
         </form>
 
         <div class="session-controls">
@@ -266,28 +247,13 @@ onMounted(() => runOperation('inspect', refreshInspection))
       <AddressTrace :result="result" />
     </div>
 
-    <BatchAccessPanel
-      v-model="sequenceInput"
-      :history="history"
-      :selected-index="selectedIndex"
-      :progress="progress"
-      :busy="pending === 'batch' || pending === 'step' ? pending : null"
-      :disabled="pending !== null"
-      :error="batchError"
-      @execute="runSequence('batch')"
-      @step="runSequence('step')"
-      @toggle-pause="sequence.togglePause"
-      @stop="sequence.stop"
-      @select="sequence.select"
-    />
-
     <div class="inspection">
       <TlbStatePanel
         :state="tlbState"
         :error="tlbError"
         :config-message="configMessage"
         :config-error="configError"
-        :disabled="pending !== null || progress !== null"
+        :disabled="pending !== null"
         :saving="pending === 'configure'"
         @configure="applyTlbConfig"
       />
@@ -296,8 +262,6 @@ onMounted(() => runOperation('inspect', refreshInspection))
         <SimulatorStatsPanel :stats="stats" />
       </div>
     </div>
-
-    <TlbExperimentPanel />
   </main>
 </template>
 
