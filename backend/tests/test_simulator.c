@@ -169,12 +169,37 @@ static void test_read_only_inspection(void) {
     simulator_destroy(simulator);
 }
 
+/* 切换失败可继续旧会话，成功后用原映射从空 TLB 开始。 */
+static void test_configure_tlb(void) {
+    Simulator *simulator = simulator_create(1, TLB_POLICY_LRU, 1u);
+    assert(simulator != NULL);
+    assert(simulator_map(simulator, 0x1000u, 0xAu) == PAGE_TABLE_SUCCESS);
+    assert(simulator_access(simulator, "0x1000").status == SIMULATOR_ACCESS_PAGE_TABLE_HIT);
+
+    assert(!simulator_configure_tlb(simulator, 0, TLB_POLICY_RANDOM, 7u));
+    assert(simulator_get_stats(simulator).request_count == 1u);
+    assert(simulator_access(simulator, "0x1000").status == SIMULATOR_ACCESS_TLB_HIT);
+
+    assert(simulator_configure_tlb(simulator, 2, TLB_POLICY_RANDOM, 7u));
+    TlbSnapshot snapshot = simulator_tlb_snapshot(simulator, NULL, 0);
+    assert(snapshot.capacity == 2u && snapshot.entry_count == 0u);
+    assert(snapshot.policy == TLB_POLICY_RANDOM && snapshot.seed == 7u);
+    assert(simulator_get_stats(simulator).request_count == 0u);
+
+    SimulatorAccessResult result = simulator_access(simulator, "0x1000");
+    assert(result.status == SIMULATOR_ACCESS_PAGE_TABLE_HIT);
+    assert(result.translation.frame_number == 0xAu);
+
+    simulator_destroy(simulator);
+}
+
 int main(void) {
     test_access_and_eviction();
     test_mapping_invalidation();
     test_stats_and_eat();
     test_reset();
     test_read_only_inspection();
+    test_configure_tlb();
 
     puts("All simulator tests passed.");
     return 0;

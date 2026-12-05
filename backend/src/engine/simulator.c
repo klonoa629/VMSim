@@ -39,6 +39,24 @@ Simulator *simulator_create(size_t tlb_capacity, TlbPolicy policy, uint32_t seed
     return simulator;
 }
 
+/* simulator_configure_tlb 先分配新缓存，确保失败时原会话仍可继续 */
+bool simulator_configure_tlb(Simulator *simulator, size_t tlb_capacity,
+                             TlbPolicy policy, uint32_t seed) {
+    if (simulator == NULL) {
+        return false;
+    }
+
+    Tlb *replacement = tlb_create(tlb_capacity, policy, seed);
+    if (replacement == NULL) {
+        return false;
+    }
+
+    tlb_destroy(simulator->tlb);
+    simulator->tlb = replacement;
+    simulator->stats = (SimulatorStats){0};
+    return true;
+}
+
 /* 恢复到空映射、冷缓存和零计数，供下一轮实验使用 */
 void simulator_reset(Simulator *simulator) {
     if (simulator == NULL) {

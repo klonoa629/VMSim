@@ -229,5 +229,6 @@ TlbSnapshot tlb_snapshot(const Tlb *tlb, TlbEntry *entries, size_t capacity) {
         .capacity = tlb->capacity,
         .entry_count = tlb->entry_count,
         .policy = tlb->policy,
+        .seed = tlb->initial_seed,
     };
 }

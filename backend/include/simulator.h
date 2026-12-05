@@ -50,6 +50,13 @@ typedef struct {
  */
 Simulator *simulator_create(size_t tlb_capacity, TlbPolicy policy, uint32_t seed);
 
+/*
+ * 保留页表映射，按新配置清空 TLB 和访问统计
+ * 配置无效或分配失败时返回 false，保留原模拟状态
+ */
+bool simulator_configure_tlb(Simulator *simulator, size_t tlb_capacity,
+                             TlbPolicy policy, uint32_t seed);
+
 /* 清空映射、TLB 和统计，并恢复随机替换的起始状态 */
 void simulator_reset(Simulator *simulator);
 

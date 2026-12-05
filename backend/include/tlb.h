@@ -26,6 +26,7 @@ typedef struct {
     size_t capacity;
     size_t entry_count;
     TlbPolicy policy;
+    uint32_t seed; // 重放时使用的初始种子
 } TlbSnapshot;
 
 /* TLB 淘汰信息结构 */

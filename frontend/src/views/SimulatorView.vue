@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { getPageMapping, getStats, getTlbState, mapPage, resetSimulator, translateAddress, unmapPage } from '../api/vmsim'
-import type { SimulatorStats, TlbState, TranslationResult } from '../api/vmsim'
+import { configureTlb, getPageMapping, getStats, getTlbState, mapPage, resetSimulator, translateAddress, unmapPage } from '../api/vmsim'
+import type { SimulatorStats, TlbConfig, TlbState, TranslationResult } from '../api/vmsim'
 import AddressTrace from '../components/AddressTrace.vue'
 import BatchAccessPanel from '../components/BatchAccessPanel.vue'
 import SimulatorStatsPanel from '../components/SimulatorStatsPanel.vue'
+import TlbExperimentPanel from '../components/TlbExperimentPanel.vue'
 import TlbStatePanel from '../components/TlbStatePanel.vue'
 import { useAccessSequence } from '../composables/useAccessSequence'
 import { hex } from '../utils/address-format'
@@ -13,7 +14,7 @@ const mappingAddress = ref('0x12345000')
 const frameNumber = ref('0x2A')
 const accessAddress = ref('0x12345678')
 
-type Operation = 'map' | 'unmap' | 'query' | 'translate' | 'reset' | 'inspect' | 'batch' | 'step'
+type Operation = 'map' | 'unmap' | 'query' | 'translate' | 'reset' | 'inspect' | 'batch' | 'step' | 'configure'
 
 const pending = ref<Operation | null>(null)
 const mappingMessage = ref('')
@@ -23,6 +24,8 @@ const resetMessage = ref('')
 const resetError = ref('')
 const statsError = ref('')
 const tlbError = ref('')
+const configMessage = ref('')
+const configError = ref('')
 const batchError = ref('')
 const result = ref<TranslationResult | null>(null)
 const stats = ref<SimulatorStats | null>(null)
@@ -147,6 +150,33 @@ function runSequence(operation: 'batch' | 'step') {
   })
 }
 
+function clearAccessHistory() {
+  result.value = null
+  accessError.value = ''
+  batchError.value = ''
+  sequence.clear()
+}
+
+function applyTlbConfig(config: TlbConfig) {
+  if (progress.value !== null) return
+
+  return runOperation('configure', async () => {
+    configMessage.value = ''
+    configError.value = ''
+
+    try {
+      await configureTlb(config)
+      clearAccessHistory()
+      resetMessage.value = ''
+      resetError.value = ''
+      configMessage.value = '已应用配置，页表映射已保留。'
+      await refreshInspection()
+    } catch (error) {
+      configError.value = error instanceof Error ? error.message : '应用 TLB 配置失败。'
+    }
+  })
+}
+
 function resetSession() {
   return runOperation('reset', async () => {
     resetMessage.value = ''
@@ -156,10 +186,9 @@ function resetSession() {
       await resetSimulator()
       mappingMessage.value = ''
       mappingError.value = ''
-      accessError.value = ''
-      result.value = null
-      batchError.value = ''
-      sequence.clear()
+      configMessage.value = ''
+      configError.value = ''
+      clearAccessHistory()
       resetMessage.value = '模拟器已重置'
       await refreshInspection()
     } catch (error) {
@@ -254,12 +283,22 @@ onMounted(() => runOperation('inspect', refreshInspection))
     />
 
     <div class="inspection">
-      <TlbStatePanel :state="tlbState" :error="tlbError" />
+      <TlbStatePanel
+        :state="tlbState"
+        :error="tlbError"
+        :config-message="configMessage"
+        :config-error="configError"
+        :disabled="pending !== null || progress !== null"
+        :saving="pending === 'configure'"
+        @configure="applyTlbConfig"
+      />
       <div class="stats-region">
         <p v-if="statsError" class="stats-error" role="alert">{{ statsError }}</p>
         <SimulatorStatsPanel :stats="stats" />
       </div>
     </div>
+
+    <TlbExperimentPanel />
   </main>
 </template>
 

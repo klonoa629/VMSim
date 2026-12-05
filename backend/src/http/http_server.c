@@ -15,6 +15,8 @@
 enum {
     MAX_REQUEST_BODY = 1024,
     MAX_BATCH_ADDRESSES = 64,
+    MAX_EXPERIMENT_BODY = 16 * 1024,
+    MAX_EXPERIMENT_ADDRESSES = 1024,
     PAGE_OFFSET_BITS = 12,
     TLB_TIME_NS = 10,
     MEMORY_TIME_NS = 100
@@ -88,19 +90,18 @@ static bool read_request_body(struct mg_connection *connection, char *body, size
     return memchr(body, '\0', size) == NULL && strstr(body, "\\u0000") == NULL;
 }
 
-/* 统一校验 POST 正文，成功时将 JSON 对象交给处理函数释放 */
-static int read_post_object(struct mg_connection *connection, int field_count,
-                            cJSON **payload) {
+/* 统一校验 POST 正文，让实验接口能单独使用更长的输入序列 */
+static int read_post_object_with_buffer(struct mg_connection *connection, int field_count,
+                                        char *body, size_t capacity, cJSON **payload) {
     const struct mg_request_info *request = mg_get_request_info(connection);
     if (strcmp(request->request_method, "POST") != 0) {
         return send_json(connection, 405, "{\"status\":\"method_not_allowed\"}", "POST");
     }
 
-    if (request->content_length > MAX_REQUEST_BODY) {
+    if (request->content_length >= (long long)capacity) {
         return send_json(connection, 413, "{\"status\":\"body_too_large\"}", NULL);
     }
 
-    char body[MAX_REQUEST_BODY + 1];
     if (request->content_length <= 0
         || !read_request_body(connection, body, (size_t)request->content_length)) {
         return send_json(connection, 400, "{\"status\":\"invalid_request\"}", NULL);
@@ -115,6 +116,12 @@ static int read_post_object(struct mg_connection *connection, int field_count,
 
     *payload = object;
     return 0;
+}
+
+static int read_post_object(struct mg_connection *connection, int field_count,
+                            cJSON **payload) {
+    char body[MAX_REQUEST_BODY + 1];
+    return read_post_object_with_buffer(connection, field_count, body, sizeof body, payload);
 }
 
 /* 单次访问与批量访问共用结果格式，便于页面复用轨迹组件 */
@@ -421,14 +428,8 @@ static bool add_measurement(cJSON *response, const char *name, bool available, d
                       : cJSON_AddNullToObject(response, name)) != NULL;
 }
 
-/* 读取当前统计与模型耗时，避免通过访问接口读取状态时改变计数 */
-static int stats_handler(struct mg_connection *connection, void *callback_data) {
-    const struct mg_request_info *request = mg_get_request_info(connection);
-    if (strcmp(request->request_method, "GET") != 0) {
-        return send_json(connection, 405, "{\"status\":\"method_not_allowed\"}", "GET");
-    }
-
-    const Simulator *simulator = callback_data;
+/* 会话与独立实验共用模型和计数格式，避免两处统计口径漂移 */
+static int send_stats(struct mg_connection *connection, const Simulator *simulator) {
     SimulatorStats stats = simulator_get_stats(simulator);
     bool has_lookups = stats.tlb_lookup_count != 0;
     double hit_rate = has_lookups ? (double)stats.tlb_hit_count / (double)stats.tlb_lookup_count
@@ -454,6 +455,131 @@ static int stats_handler(struct mg_connection *connection, void *callback_data) 
     return send_json_object(connection, 200, response, encoded);
 }
 
+static int stats_handler(struct mg_connection *connection, void *callback_data) {
+    const struct mg_request_info *request = mg_get_request_info(connection);
+    if (strcmp(request->request_method, "GET") != 0) {
+        return send_json(connection, 405, "{\"status\":\"method_not_allowed\"}", "GET");
+    }
+
+    return send_stats(connection, callback_data);
+}
+
+/* 先检查范围，再转换为整数，避免截断小数或溢出 */
+static bool read_uint32(const cJSON *object, const char *name, uint32_t *value) {
+    const cJSON *field = cJSON_GetObjectItemCaseSensitive(object, name);
+    if (!cJSON_IsNumber(field) || !(field->valuedouble >= 0.0 && field->valuedouble <= UINT32_MAX)) {
+        return false;
+    }
+
+    uint32_t number = (uint32_t)field->valuedouble;
+    if ((double)number != field->valuedouble) {
+        return false;
+    }
+
+    *value = number;
+    return true;
+}
+
+static bool read_tlb_config(const cJSON *payload, uint32_t *capacity,
+                            TlbPolicy *policy, uint32_t *seed) {
+    const char *name = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(payload, "policy"));
+    if (name == NULL || !read_uint32(payload, "capacity", capacity)
+        || *capacity == 0u || *capacity > TLB_MAX_CAPACITY
+        || !read_uint32(payload, "seed", seed) || *seed == 0u) {
+        return false;
+    }
+
+    if (strcmp(name, "lru") == 0) {
+        *policy = TLB_POLICY_LRU;
+    } else if (strcmp(name, "random") == 0) {
+        *policy = TLB_POLICY_RANDOM;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+/* 网页应用配置后从冷缓存开始，已有页表映射仍可访问 */
+static int tlb_config_handler(struct mg_connection *connection, void *callback_data) {
+    cJSON *payload;
+    int status = read_post_object(connection, 3, &payload);
+    if (status != 0) {
+        return status;
+    }
+
+    uint32_t capacity;
+    TlbPolicy policy;
+    uint32_t seed;
+    bool valid = read_tlb_config(payload, &capacity, &policy, &seed);
+    cJSON_Delete(payload);
+    if (!valid) {
+        return send_json(connection, 400, "{\"status\":\"invalid_tlb_config\"}", NULL);
+    }
+    if (!simulator_configure_tlb(callback_data, capacity, policy, seed)) {
+        return send_json(connection, 500, "{\"status\":\"internal_error\"}", NULL);
+    }
+
+    return send_json(connection, 200, "{\"status\":\"configured\"}", NULL);
+}
+
+/*
+ * experiment_handler 每轮新建模拟器，防止手动会话和实验相互预热
+ * 测量前把输入中的虚拟页全部映射到同编号的物理页框
+ */
+static int experiment_handler(struct mg_connection *connection, void *callback_data) {
+    (void)callback_data;
+    char body[MAX_EXPERIMENT_BODY + 1];
+    cJSON *payload;
+    int status = read_post_object_with_buffer(connection, 4, body, sizeof body, &payload);
+    if (status != 0) {
+        return status;
+    }
+
+    uint32_t capacity;
+    TlbPolicy policy;
+    uint32_t seed;
+    if (!read_tlb_config(payload, &capacity, &policy, &seed)) {
+        cJSON_Delete(payload);
+        return send_json(connection, 400, "{\"status\":\"invalid_tlb_config\"}", NULL);
+    }
+
+    const cJSON *addresses = cJSON_GetObjectItemCaseSensitive(payload, "addresses");
+    int count = cJSON_GetArraySize(addresses);
+    if (!cJSON_IsArray(addresses) || count < 1 || count > MAX_EXPERIMENT_ADDRESSES) {
+        cJSON_Delete(payload);
+        return send_json(connection, 400, "{\"status\":\"invalid_experiment\"}", NULL);
+    }
+
+    Simulator *simulator = simulator_create(capacity, policy, seed);
+    if (simulator == NULL) {
+        cJSON_Delete(payload);
+        return send_json(connection, 500, "{\"status\":\"internal_error\"}", NULL);
+    }
+
+    const cJSON *item;
+    cJSON_ArrayForEach(item, addresses) {
+        uint32_t address;
+        if (!address_parse(cJSON_GetStringValue(item), &address)) {
+            status = send_json(connection, 400, "{\"status\":\"invalid_address\"}", NULL);
+            break;
+        }
+        if (simulator_map(simulator, address, address >> PAGE_OFFSET_BITS) != PAGE_TABLE_SUCCESS) {
+            status = send_json(connection, 500, "{\"status\":\"internal_error\"}", NULL);
+            break;
+        }
+    }
+
+    if (status == 0) {
+        cJSON_ArrayForEach(item, addresses) {
+            (void)simulator_access(simulator, cJSON_GetStringValue(item));
+        }
+        status = send_stats(connection, simulator);
+    }
+    simulator_destroy(simulator);
+    cJSON_Delete(payload);
+    return status;
+}
+
 /* 读取缓存副本，让页面能显示顺序而不触发一次命中。 */
 static int tlb_handler(struct mg_connection *connection, void *callback_data) {
     const struct mg_request_info *request = mg_get_request_info(connection);
@@ -470,7 +596,8 @@ static int tlb_handler(struct mg_connection *connection, void *callback_data) {
     bool encoded = response != NULL
         && cJSON_AddStringToObject(response, "status", "ok") != NULL
         && cJSON_AddStringToObject(response, "policy", policy) != NULL
-        && cJSON_AddNumberToObject(response, "capacity", (double)snapshot.capacity) != NULL;
+        && cJSON_AddNumberToObject(response, "capacity", (double)snapshot.capacity) != NULL
+        && cJSON_AddNumberToObject(response, "seed", snapshot.seed) != NULL;
     cJSON *items = encoded ? cJSON_AddArrayToObject(response, "entries") : NULL;
     if (items == NULL) {
         return send_json_object(connection, 500, response, false);
@@ -523,6 +650,8 @@ int main(void) {
     mg_set_request_handler(server, "/api/reset$", reset_handler, simulator);
     mg_set_request_handler(server, "/api/stats$", stats_handler, simulator);
     mg_set_request_handler(server, "/api/tlb$", tlb_handler, simulator);
+    mg_set_request_handler(server, "/api/tlb/config$", tlb_config_handler, simulator);
+    mg_set_request_handler(server, "/api/experiment$", experiment_handler, NULL);
     puts("VMSim HTTP server listening on http://" HTTP_LISTEN_ADDRESS);
     puts("Press Enter to stop.");
 

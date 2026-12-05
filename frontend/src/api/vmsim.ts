@@ -40,9 +40,13 @@ export type MappingLookup = { virtual_page_number: number } & (
   | { status: 'directory_missing' | 'entry_missing'; frame_number?: never }
 )
 
-export type TlbState = {
+export type TlbConfig = {
   policy: 'lru' | 'random'
   capacity: number
+  seed: number
+}
+
+export type TlbState = TlbConfig & {
   entries: TlbEntry[]
 }
 
@@ -54,6 +58,8 @@ export type SimulatorStats = Record<(typeof countFields)[number], string> & {
   memory_time_ns: number
 }
 
+export type TlbExperimentStats = SimulatorStats & { tlb_hit_rate: number; eat_ns: number }
+
 type ApiReply = Record<string, unknown> & { status: string }
 
 const apiErrors: Record<string, string> = {
@@ -61,6 +67,8 @@ const apiErrors: Record<string, string> = {
   invalid_frame: '物理页框号应在 0 到 0xFFFFF 之间。',
   invalid_request: '请求格式有误，请检查输入。',
   invalid_batch: '请提交 1 到 64 个地址，每项都应是字符串。',
+  invalid_tlb_config: '请设置 1 到 256 条的容量，并输入 1 到 4294967295 之间的整数种子。',
+  invalid_experiment: '实验序列应包含 1 到 1024 个地址。',
   body_too_large: '请求正文超过 1024 字节，请缩短地址序列。',
   directory_missing: '该地址所在的一级目录还没有映射。',
   entry_missing: '该虚拟页还没有映射。',
@@ -92,7 +100,7 @@ async function requestJson(path: string, options?: RequestInit): Promise<ApiRepl
   return data
 }
 
-function postJson(path: string, fields: Record<string, string | readonly string[]>): Promise<ApiReply> {
+function postJson(path: string, fields: Record<string, string | number | readonly string[]>): Promise<ApiReply> {
   return requestJson(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -221,12 +229,30 @@ export async function getPageMapping(address: string): Promise<MappingLookup> {
 
 export async function getTlbState(): Promise<TlbState> {
   const data = await requestJson('/api/tlb')
-  const { capacity, policy, entries } = data
-  if (data.status !== 'ok' || !isUint32(capacity) || capacity === 0
+  const { capacity, policy, seed, entries } = data
+  if (data.status !== 'ok' || !isUint32(capacity) || capacity === 0 || capacity > 256
+    || !isUint32(seed) || seed === 0
     || (policy !== 'lru' && policy !== 'random')
     || !Array.isArray(entries) || entries.length > capacity || !entries.every(isTlbEntry)) {
     throw new Error('后端返回的 TLB 数据格式有误。')
   }
 
-  return { capacity, policy, entries }
+  return { capacity, policy, seed, entries }
+}
+
+export async function configureTlb(config: TlbConfig): Promise<void> {
+  const reply = await postJson('/api/tlb/config', config)
+  if (reply.status !== 'configured') {
+    throw new Error('未收到 TLB 配置成功的响应。')
+  }
+}
+
+export async function runTlbExperiment(config: TlbConfig, addresses: readonly string[]): Promise<TlbExperimentStats> {
+  const reply = await postJson('/api/experiment', { ...config, addresses })
+  if (!isSimulatorStats(reply) || reply.successful_access_count !== String(addresses.length)
+    || reply.tlb_hit_rate === null || reply.eat_ns === null) {
+    throw new Error('实验结果与输入序列不一致。')
+  }
+
+  return { ...reply, tlb_hit_rate: reply.tlb_hit_rate, eat_ns: reply.eat_ns }
 }
