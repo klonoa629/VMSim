@@ -187,11 +187,17 @@ onMounted(() => runOperation('inspect', refreshInspection))
         <form class="task" @submit.prevent="updateMapping('map')">
           <h2>页表映射</h2>
 
-          <label for="mapping-address">虚拟页地址</label>
-          <input id="mapping-address" v-model="mappingAddress" spellcheck="false" required>
+          <div class="mapping-fields">
+            <div>
+              <label for="mapping-address">虚拟页地址</label>
+              <input id="mapping-address" v-model="mappingAddress" spellcheck="false" required>
+            </div>
 
-          <label for="frame-number">物理页框号</label>
-          <input id="frame-number" v-model="frameNumber" spellcheck="false" required>
+            <div>
+              <label for="frame-number">物理页框号</label>
+              <input id="frame-number" v-model="frameNumber" spellcheck="false" required>
+            </div>
+          </div>
 
           <div class="mapping-actions">
             <button type="submit" :disabled="pending !== null">
@@ -221,8 +227,10 @@ onMounted(() => runOperation('inspect', refreshInspection))
         <form class="task" @submit.prevent="runTranslation">
           <h2>单次访问</h2>
 
-          <label for="access-address">虚拟地址</label>
-          <input id="access-address" v-model="accessAddress" spellcheck="false" required>
+          <div class="access-field">
+            <label for="access-address">虚拟地址</label>
+            <input id="access-address" v-model="accessAddress" spellcheck="false" required>
+          </div>
 
           <button type="submit" :disabled="pending !== null">
             {{ pending === 'translate' ? '正在转换…' : '执行转换' }}
@@ -267,180 +275,153 @@ onMounted(() => runOperation('inspect', refreshInspection))
 
 <style scoped>
 .workspace {
-  --ink: #17332e;
-  --muted: #4c655e;
-  --line: #c6d2c6;
-  --action: #206049;
+  width: min(100%, 1380px);
   min-height: 100svh;
-  box-sizing: border-box;
-  padding: clamp(20px, 5vw, 52px);
-  color: var(--ink);
-  color-scheme: light;
-  background: #f5f3e9;
-  text-align: left;
-  font: 16px/1.5 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
+  margin: 0 auto;
+  padding: clamp(14px, 2vw, 30px);
 }
 
 .intro {
-  border-top: 3px solid var(--ink);
-  padding: 16px 0 24px;
+  margin-bottom: 16px;
+  border-bottom: 2px solid var(--vm-blue);
+  padding: 4px 0 12px;
 }
 
 .intro h1 {
-  margin: 8px 0;
-  color: var(--ink);
-  font-family: inherit;
-  font-size: clamp(30px, 5vw, 54px);
-  font-weight: 700;
-  line-height: 1.2;
-  letter-spacing: 0;
+  margin: 0;
+  font-size: clamp(24px, 2.7vw, 34px);
+  font-weight: 720;
+  line-height: 1.25;
 }
 
-label {
-  color: var(--muted);
-}
-
-.workbench {
+.workbench, .inspection {
   display: grid;
-  grid-template-columns: minmax(230px, 1fr) minmax(0, 1.6fr);
+  grid-template-columns: minmax(300px, 0.95fr) minmax(0, 2fr);
   align-items: start;
-  gap: 20px;
+  gap: 14px;
 }
 
 .controls {
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: #fcfcf4;
+  min-width: 0;
+  border: 1px solid var(--vm-line);
+  border-radius: 6px;
+  background: var(--vm-panel);
 }
 
 .task {
   display: grid;
   gap: 8px;
-  padding: clamp(14px, 2.4vw, 24px);
+  padding: 14px 16px;
 }
 
-.task + .task {
-  border-top: 1px solid var(--line);
+.task + .task, .session-controls {
+  border-top: 1px solid var(--vm-line);
 }
 
 .task h2 {
-  margin: 0 0 6px;
-  color: var(--ink);
-  font-family: inherit;
-  font-size: 20px;
+  margin: 0;
+  font-size: 18px;
   font-weight: 700;
+}
+
+.mapping-fields, .mapping-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+  gap: 8px;
+}
+
+.mapping-fields > div, .access-field {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
 }
 
 label, .error, .saved {
   font-size: 14px;
 }
 
+label {
+  color: var(--vm-muted);
+}
+
 input, button {
-  min-height: 42px;
-  box-sizing: border-box;
-  border-radius: 6px;
-  font-size: 15px;
+  min-width: 0;
+  min-height: 36px;
+  border: 1px solid var(--vm-control-line);
+  border-radius: 4px;
+  padding: 5px 8px;
 }
 
 input {
   width: 100%;
-  border: 1px solid #9eafa4;
-  padding: 8px 10px;
-  color: var(--ink);
-  background: #fff;
-  font-family: Consolas, 'Liberation Mono', monospace;
+  color: var(--vm-text);
+  background: var(--vm-inset);
+  font-family: var(--vm-mono);
+  font-size: 15px;
 }
 
 button {
-  justify-self: start;
-  margin-top: 4px;
-  border: 0;
-  padding: 8px 16px;
+  color: var(--vm-blue);
+  background: var(--vm-panel);
+  font-size: 14px;
+  font-weight: 650;
+}
+
+button:hover:enabled {
+  background: var(--vm-blue-tint);
+}
+
+button[type='submit'] {
+  border-color: var(--vm-blue);
   color: #fff;
-  background: var(--action);
-  cursor: pointer;
+  background: var(--vm-blue);
 }
 
-button:disabled {
-  opacity: 0.65;
-  cursor: wait;
+button[type='submit']:hover:enabled {
+  background: #153873;
 }
 
-input:focus-visible, button:focus-visible {
-  outline: 2px solid var(--action);
-  outline-offset: 2px;
-}
-
-.error {
-  color: #963b22;
-}
-
-.saved {
-  color: var(--action);
-}
-
-.mapping-actions {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+.delete-mapping {
+  color: var(--vm-amber);
 }
 
 .query-mapping {
   grid-column: 1 / -1;
 }
 
-#app .task .delete-mapping {
-  border-color: #574538;
-  color: var(--vm-amber);
-  background: var(--vm-inset);
+.error, .stats-error {
+  color: var(--vm-error);
+}
+
+.saved {
+  color: var(--vm-cyan);
 }
 
 .session-controls {
   display: grid;
-  gap: 8px;
-  border-top: 1px solid var(--vm-line);
-  padding: 10px clamp(16px, 2.2vw, 32px) 16px;
+  gap: 5px;
+  padding: 10px 16px;
 }
 
 .session-controls button {
-  justify-self: stretch;
-  border: 1px solid var(--vm-line);
-  border-radius: 4px;
-  color: var(--vm-text);
-  background: var(--vm-inset);
-  text-align: left;
-}
-
-.session-controls button:focus-visible {
-  outline-color: var(--vm-cyan);
-}
-
-.session-controls .error, .stats-error {
-  color: var(--vm-error);
-}
-
-.session-controls .saved {
-  color: var(--vm-cyan);
-}
-
-.stats-error {
-  margin-bottom: 8px;
+  justify-self: start;
 }
 
 .inspection {
-  display: grid;
-  grid-template-columns: minmax(240px, 1fr) minmax(0, 2fr);
-  align-items: start;
-  gap: 16px;
+  margin-top: 14px;
 }
 
 .stats-region {
   min-width: 0;
 }
 
-@media (max-width: 760px) {
+.stats-error {
+  margin-bottom: 8px;
+}
+
+@media (max-width: 780px) {
   .workbench, .inspection {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 </style>

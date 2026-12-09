@@ -1,18 +1,23 @@
 :root {
-  --vm-bg: #0a0e13;
-  --vm-panel: #111820;
-  --vm-inset: #0c131b;
-  --vm-line: #2a3845;
-  --vm-text: #e8eff4;
-  --vm-muted: #9bafbf;
-  --vm-cyan: #82e2e5;
-  --vm-blue: #9db7ff;
-  --vm-amber: #f2c184;
-  --vm-error: #ffad99;
+  --vm-bg: #f3f6fa;
+  --vm-panel: #fff;
+  --vm-inset: #f7f9fc;
+  --vm-line: #c5d0dd;
+  --vm-control-line: #8595aa;
+  --vm-text: #14243b;
+  --vm-muted: #43566d;
+  --vm-cyan: #145b47;
+  --vm-blue: #1c4688;
+  --vm-amber: #724509;
+  --vm-error: #922b36;
+  --vm-blue-tint: #edf3fc;
+  --vm-green-tint: #eaf5ef;
+  --vm-amber-tint: #fff5e1;
+  --vm-error-tint: #fceef0;
   --vm-mono: 'Cascadia Code', Consolas, 'Liberation Mono', monospace;
   --vm-ui: 'Microsoft YaHei UI', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
 
-  color-scheme: dark;
+  color-scheme: light;
   color: var(--vm-text);
   background: var(--vm-bg);
   font: 15px/1.5 var(--vm-ui);
@@ -29,304 +34,19 @@ p {
   margin: 0;
 }
 
-#app {
-  min-height: 100svh;
-}
-
-/* 用入口主题统一接管联调组件的配色和工作区布局。 */
-#app .workspace {
-  display: flex;
-  flex-direction: column;
-  gap: clamp(18px, 2.7vw, 36px);
-  min-height: 100svh;
-  padding: clamp(16px, 2.9vw, 48px);
-  color: var(--vm-text);
-  color-scheme: dark;
-  background: var(--vm-bg);
+button, input, select {
   font: inherit;
 }
 
-#app .intro {
-  border-top: 0;
-  border-bottom: 1px solid var(--vm-line);
-  padding: 0 0 20px;
+button:enabled {
+  cursor: pointer;
 }
 
-#app .intro h1 {
-  margin: 0;
-  color: var(--vm-text);
-  font: 650 clamp(20px, 2.2vw, 34px)/1.25 var(--vm-ui);
-  letter-spacing: 0;
+button:disabled {
+  opacity: 0.6;
 }
 
-#app :is(label, .trace dt, .trace .empty) {
-  color: var(--vm-muted);
-}
-
-#app .workbench {
-  flex: 1;
-  grid-template-columns: clamp(255px, 24vw, 352px) minmax(0, 1fr);
-  align-items: stretch;
-  gap: 1px;
-  border: 1px solid var(--vm-line);
-  background: var(--vm-line);
-}
-
-#app :is(.controls, .trace) {
-  min-width: 0;
-  border: 0;
-  border-radius: 0;
-  color: var(--vm-text);
-  background: var(--vm-panel);
-}
-
-#app .controls {
-  display: flex;
-  flex-direction: column;
-}
-
-#app .task {
-  gap: 10px;
-  padding: clamp(16px, 2.2vw, 32px);
-}
-
-#app .task + .task {
-  flex: 1;
-  align-content: start;
-  border-color: var(--vm-line);
-}
-
-#app :is(.task, .trace) h2 {
-  margin: 0;
-  color: var(--vm-text);
-  font: 650 17px/1.4 var(--vm-ui);
-}
-
-#app .task h2 {
-  margin-bottom: 10px;
-}
-
-#app .task input {
-  min-height: 44px;
-  padding: 8px 12px;
-  border: 1px solid var(--vm-line);
-  border-radius: 4px;
-  color: var(--vm-text);
-  background: var(--vm-inset);
-  font: 500 16px/1.3 var(--vm-mono);
-}
-
-#app .task button {
-  justify-self: stretch;
-  min-height: 42px;
-  margin-top: 8px;
-  padding: 8px 12px;
-  border: 1px solid #3b5962;
-  border-radius: 4px;
-  color: var(--vm-cyan);
-  background: #16252e;
-  font: 650 14px/1.3 var(--vm-ui);
-  text-align: left;
-}
-
-#app .task + .task button {
-  border-color: var(--vm-cyan);
-  color: #09242c;
-  background: var(--vm-cyan);
-}
-
-#app .task button:hover:enabled {
-  filter: brightness(1.13);
-}
-
-#app .task :is(input, button):focus-visible {
-  outline: 2px solid var(--vm-cyan);
-  outline-offset: 3px;
-}
-
-#app .task .saved {
-  color: var(--vm-cyan);
-}
-
-#app .task .error {
-  color: var(--vm-error);
-}
-
-#app .trace {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-rows: auto auto auto minmax(0, 1fr);
-  align-items: start;
-  column-gap: 16px;
-  row-gap: clamp(16px, 2.4vw, 32px);
-  padding: clamp(18px, 3.2vw, 48px);
-}
-
-#app .trace h2 {
-  align-self: center;
-}
-
-#app .trace .status {
-  grid-column: 2;
-  margin: 0;
-  padding: 6px 12px;
-  border: 1px solid currentColor;
-  color: var(--vm-cyan);
-  background: #142832;
-  font-size: clamp(18px, 2.1vw, 28px);
-  font-weight: 650;
-  line-height: 1.25;
-}
-
-#app .trace .status.missing {
-  color: var(--vm-amber);
-  background: #2c2319;
-}
-
-#app .trace :is(.virtual-address, .bit-fields, .addresses, .empty) {
-  grid-column: 1 / -1;
-}
-
-#app .trace .virtual-address {
-  display: grid;
-  gap: 6px;
-  color: var(--vm-muted);
-  font-size: 13px;
-}
-
-#app .trace .virtual-address strong {
-  color: var(--vm-text);
-  font: 650 clamp(22px, 3.1vw, 46px)/1.15 var(--vm-mono);
-  letter-spacing: -0.035em;
-}
-
-#app .trace .bit-fields {
-  grid-template-columns: minmax(0, 10fr) minmax(0, 10fr) minmax(0, 12fr);
-  margin: 0;
-  border: 1px solid var(--vm-line);
-  background: var(--vm-inset);
-}
-
-#app .bit-fields > div {
-  --bit-count: 10;
-  --bit-ink: var(--vm-cyan);
-  position: relative;
-  padding: 26px clamp(6px, 1.5vw, 20px) 14px;
-  border-top: 2px solid var(--bit-ink);
-}
-
-#app .bit-fields > div + div {
-  border-left: 1px solid var(--vm-line);
-}
-
-#app .bit-fields > div:nth-child(2) {
-  --bit-ink: var(--vm-blue);
-}
-
-#app .bit-fields > div:nth-child(3) {
-  --bit-count: 12;
-  --bit-ink: var(--vm-amber);
-}
-
-/* 刻度数量与目录索引、页表索引和页内偏移的位数对应。 */
-.bit-fields > div::before {
-  position: absolute;
-  inset: 0 0 auto;
-  height: 7px;
-  background-image: linear-gradient(90deg, transparent calc(100% - 1px), var(--vm-line) 0);
-  background-size: calc(100% / var(--bit-count)) 100%;
-  content: '';
-}
-
-#app .trace dd {
-  color: var(--vm-text);
-  font: 650 clamp(18px, 2.4vw, 34px)/1.15 var(--vm-mono);
-}
-
-#app .bit-fields dd {
-  color: var(--bit-ink);
-}
-
-#app .trace .addresses {
-  align-self: stretch;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-template-rows: auto minmax(0, 1fr);
-  gap: 1px;
-  margin: 0;
-  border: 1px solid var(--vm-line);
-  background: var(--vm-line);
-}
-
-#app .addresses > div {
-  padding: 12px clamp(10px, 1.55vw, 22px);
-  background: var(--vm-inset);
-}
-
-#app .addresses > div:only-child {
-  grid-column: 1 / -1;
-  grid-row: 1 / -1;
-}
-
-#app .trace .physical {
-  display: grid;
-  align-content: center;
-  min-height: 110px;
-  border-left: 3px solid var(--vm-cyan);
-  border-radius: 0;
-  background-color: #152831;
-  background-image: repeating-linear-gradient(135deg, #28434b 0 1px, transparent 1px 8px);
-  background-position: right top;
-  background-size: 34px 100%;
-  background-repeat: no-repeat;
-}
-
-#app .trace .physical dt {
-  color: #b8d4d9;
-}
-
-#app .trace .physical dd {
-  color: var(--vm-cyan);
-  font-size: clamp(26px, 4.3vw, 64px);
-  letter-spacing: -0.045em;
-}
-
-#app .trace .empty {
-  display: grid;
-  grid-row: 2 / -1;
-  align-self: stretch;
-  place-items: center;
-  min-height: 210px;
-  margin: 0;
-  padding: 24px;
-  border: 1px dashed var(--vm-line);
-  text-align: center;
-}
-
-@media (max-width: 860px) {
-  #app .workbench {
-    grid-template-columns: 1fr;
-  }
-
-  #app .trace {
-    min-height: 350px;
-  }
-}
-
-@media (max-width: 460px) {
-  #app .trace {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  #app .trace .status {
-    grid-column: 1;
-    justify-self: start;
-  }
-
-  #app .bit-fields dt {
-    font-size: 12px;
-  }
-
-  #app .trace .empty {
-    min-height: 160px;
-  }
+:where(input, select, button):focus-visible {
+  outline: 2px solid var(--vm-blue);
+  outline-offset: 2px;
 }

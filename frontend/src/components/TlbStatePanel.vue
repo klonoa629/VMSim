@@ -38,7 +38,7 @@ function submitConfig() {
     <template v-else>
       <p class="tlb-details">
         {{ state.policy === 'lru' ? 'LRU' : '随机替换 · 种子 ' + state.seed }}
-        · {{ state.entries.length }} / {{ state.capacity }} 条
+        · <strong>{{ state.entries.length }} / {{ state.capacity }} 条</strong>
       </p>
       <p v-if="state.entries.length === 0" class="tlb-details">
         当前缓存为空。访问已映射的地址后会填充 TLB。
@@ -79,13 +79,14 @@ function submitConfig() {
 .tlb-panel {
   min-width: 0;
   border: 1px solid var(--vm-line);
-  padding: clamp(16px, 2.4vw, 32px);
+  border-radius: 6px;
+  padding: 16px;
   background: var(--vm-panel);
 }
 
 h2 {
   margin: 0;
-  font: 650 17px/1.4 var(--vm-ui);
+  font: 700 18px/1.4 var(--vm-ui);
 }
 
 .tlb-details, .tlb-error {
@@ -95,6 +96,10 @@ h2 {
 
 .tlb-error {
   color: var(--vm-error);
+}
+
+.tlb-details strong {
+  color: var(--vm-text);
 }
 
 .tlb-entries {
@@ -135,9 +140,9 @@ td {
 }
 
 .tlb-config {
-  margin-top: 18px;
+  margin-top: 12px;
   border-top: 1px solid var(--vm-line);
-  padding-top: 14px;
+  padding-top: 10px;
 }
 
 fieldset {
@@ -168,7 +173,7 @@ legend {
 button {
   justify-self: start;
   min-height: 38px;
-  border: 1px solid var(--vm-line);
+  border: 1px solid var(--vm-control-line);
   border-radius: 4px;
   padding: 5px 12px;
   color: var(--vm-cyan);
@@ -183,7 +188,7 @@ button:disabled {
 }
 
 button:focus-visible {
-  outline: 2px solid var(--vm-cyan);
+  outline: 2px solid var(--vm-blue);
   outline-offset: 2px;
 }
 </style>

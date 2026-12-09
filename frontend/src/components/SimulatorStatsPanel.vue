@@ -62,15 +62,16 @@ function formatCount(count: string): string {
 .stats-panel {
   min-width: 0;
   border: 1px solid var(--vm-line);
-  padding: clamp(16px, 2.4vw, 32px);
+  border-radius: 6px;
+  padding: 16px;
   color: var(--vm-text);
   background: var(--vm-panel);
 }
 
 h2 {
   margin: 0;
-  font-size: 17px;
-  font-weight: 650;
+  font-size: 18px;
+  font-weight: 700;
 }
 
 .empty, dt, .assumptions, .no-sample {
@@ -92,13 +93,16 @@ h2 {
 }
 
 .readouts > div {
-  border-top: 2px solid var(--vm-cyan);
-  padding: 12px 14px;
-  background: var(--vm-inset);
+  border: 1px solid var(--vm-line);
+  border-top: 3px solid var(--vm-cyan);
+  border-radius: 4px;
+  padding: 9px 11px;
+  background: var(--vm-green-tint);
 }
 
 .readouts > div + div {
-  border-color: var(--vm-blue);
+  border-top-color: var(--vm-blue);
+  background: var(--vm-blue-tint);
 }
 
 dt, .assumptions {
@@ -120,7 +124,7 @@ dd {
 }
 
 .counters {
-  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  grid-template-columns: repeat(7, minmax(0, 1fr));
   gap: 1px;
   border: 1px solid var(--vm-line);
   background: var(--vm-line);
@@ -128,12 +132,18 @@ dd {
 
 .counters > div {
   min-width: 0;
-  padding: 10px;
+  padding: 8px 6px;
   background: var(--vm-inset);
 }
 
 .counters dd {
   font: 650 18px/1.2 var(--vm-mono);
+}
+
+@media (max-width: 1020px) {
+  .counters {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 500px) {

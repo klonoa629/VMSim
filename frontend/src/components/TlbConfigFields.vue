@@ -44,7 +44,7 @@ input, select {
   width: 100%;
   min-width: 0;
   min-height: 38px;
-  border: 1px solid var(--vm-line);
+  border: 1px solid var(--vm-control-line);
   border-radius: 4px;
   padding: 5px 8px;
   color: var(--vm-text);
@@ -53,7 +53,7 @@ input, select {
 }
 
 :is(input, select):focus-visible {
-  outline: 2px solid var(--vm-cyan);
+  outline: 2px solid var(--vm-blue);
   outline-offset: 2px;
 }
 </style>
